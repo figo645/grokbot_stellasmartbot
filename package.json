@@ -2,10 +2,13 @@
   "name": "grokbot",
   "version": "1.0.0",
   "description": "Open-source 1:1 Grok (grok.com) clone — streaming chat, Think, DeepSearch, image generation. BYOK, works with any OpenAI-compatible API.",
-  "main": "server.js",
+  "main": "desktop/main.js",
   "scripts": {
     "start": "node server.js",
-    "dev": "node server.js"
+    "dev": "node server.js",
+    "desktop": "electron .",
+    "package:mac": "electron-builder --mac dmg",
+    "test": "node test/database.js && node test/scheduler.js && node test/task-intent.js && node test/collaboration.js && node test/document-processing.js && node test/workspace-policy.js && node test/command-policy.js"
   },
   "engines": {
     "node": ">=18"
@@ -21,7 +24,33 @@
     "byok"
   ],
   "license": "MIT",
+  "build": {
+    "appId": "com.grokbot.desktop",
+    "productName": "GrokBot",
+    "asar": false,
+    "mac": {
+      "target": [
+        "dmg"
+      ],
+      "category": "public.app-category.productivity"
+    },
+    "files": [
+      "**/*",
+      "!data/**",
+      "!.env",
+      "!test/**"
+    ]
+  },
   "dependencies": {
-    "express": "^4.21.2"
+    "better-sqlite3": "^13.2.0",
+    "express": "^4.21.2",
+    "jszip": "^3.10.2",
+    "mammoth": "^1.13.1",
+    "pdfjs-dist": "^6.5.438",
+    "xlsx": "^0.18.5"
+  },
+  "devDependencies": {
+    "electron": "^39.8.10",
+    "electron-builder": "^26.18.0"
   }
 }

@@ -1,0 +1,623 @@
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const Database = require('better-sqlite3');
+
+const dataDir = path.join(__dirname, 'data');
+const masterPath = path.resolve(process.env.MASTER_SQLITE_PATH || path.join(dataDir, 'master.sqlite'));
+const runtimePath = path.resolve(process.env.RUNTIME_SQLITE_PATH || path.join(dataDir, 'runtime.sqlite'));
+const legacySetting = process.env.LEGACY_SQLITE_PATH;
+const legacyPath = legacySetting === 'disabled' ? null : path.resolve(legacySetting || process.env.SQLITE_PATH || path.join(dataDir, 'grokbot.sqlite'));
+if (masterPath === runtimePath) throw new Error('MASTER_SQLITE_PATH and RUNTIME_SQLITE_PATH must be different files');
+const pendingChatRoutineIds = new Set();
+fs.mkdirSync(path.dirname(masterPath), { recursive: true });
+fs.mkdirSync(path.dirname(runtimePath), { recursive: true });
+
+const master = new Database(masterPath);
+const runtime = new Database(runtimePath);
+for (const db of [master, runtime]) {
+  db.pragma('journal_mode = WAL');
+  db.pragma('foreign_keys = ON');
+  db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)');
+}
+
+master.exec(`
+  CREATE TABLE IF NOT EXISTS app_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS bots (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL, color TEXT NOT NULL, position INTEGER NOT NULL,
+    gender_presentation TEXT NOT NULL DEFAULT 'female', conversation_style TEXT NOT NULL DEFAULT 'playful',
+    avatar_shape TEXT NOT NULL DEFAULT 'blob', is_director INTEGER NOT NULL DEFAULT 0,
+    version INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, archived_at INTEGER
+  );
+  CREATE TABLE IF NOT EXISTS routine_definitions (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, freq TEXT NOT NULL, bot_id TEXT NOT NULL, task TEXT NOT NULL,
+    run_time TEXT NOT NULL, timezone TEXT NOT NULL, weekday INTEGER NOT NULL, anchor_date TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 0, version INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted_at INTEGER
+  );
+  CREATE TABLE IF NOT EXISTS bot_teams (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, archived_at INTEGER
+  );
+  CREATE TABLE IF NOT EXISTS bot_team_members (
+    team_id TEXT NOT NULL, bot_id TEXT NOT NULL, position INTEGER NOT NULL,
+    PRIMARY KEY (team_id,bot_id), FOREIGN KEY(team_id) REFERENCES bot_teams(id)
+  );
+  CREATE INDEX IF NOT EXISTS bot_team_members_team_idx ON bot_team_members(team_id,position);
+  CREATE TABLE IF NOT EXISTS master_revisions (
+    revision_id INTEGER PRIMARY KEY AUTOINCREMENT, entity_type TEXT NOT NULL, entity_id TEXT NOT NULL,
+    version INTEGER NOT NULL, action TEXT NOT NULL, snapshot_json TEXT NOT NULL,
+    changed_at INTEGER NOT NULL, changed_by TEXT NOT NULL DEFAULT 'local-user'
+  );
+  CREATE INDEX IF NOT EXISTS master_revisions_entity_idx ON master_revisions(entity_type,entity_id,revision_id DESC);
+  CREATE INDEX IF NOT EXISTS routine_definitions_bot_idx ON routine_definitions(bot_id,deleted_at,enabled);
+`);
+
+// Upgrade existing master databases without disturbing user-defined Bots.
+const botColumns = new Set(master.prepare('PRAGMA table_info(bots)').all().map(column => column.name));
+if (!botColumns.has('avatar_shape')) master.exec("ALTER TABLE bots ADD COLUMN avatar_shape TEXT NOT NULL DEFAULT 'blob'");
+if (!botColumns.has('is_director')) master.exec('ALTER TABLE bots ADD COLUMN is_director INTEGER NOT NULL DEFAULT 0');
+
+runtime.exec(`
+  CREATE TABLE IF NOT EXISTS app_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS messages (
+    bot_id TEXT NOT NULL, position INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY (bot_id, position)
+  );
+  CREATE TABLE IF NOT EXISTS routine_runtime (
+    routine_id TEXT PRIMARY KEY, definition_version INTEGER NOT NULL, next_run_at INTEGER, last_run_at INTEGER,
+    last_status TEXT, last_error TEXT, last_result TEXT
+  );
+  CREATE TABLE IF NOT EXISTS routine_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, routine_id TEXT NOT NULL, definition_version INTEGER NOT NULL,
+    scheduled_at INTEGER NOT NULL, started_at INTEGER NOT NULL, finished_at INTEGER,
+    status TEXT NOT NULL, result TEXT, error TEXT, task TEXT NOT NULL, routine_name TEXT NOT NULL, bot_id TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS routine_runs_history_idx ON routine_runs(routine_id,id DESC);
+  CREATE INDEX IF NOT EXISTS routine_runs_finished_idx ON routine_runs(status,finished_at);
+  CREATE TABLE IF NOT EXISTS memories (
+    id TEXT PRIMARY KEY, content TEXT NOT NULL, tags TEXT NOT NULL DEFAULT '[]',
+    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS memories_updated_idx ON memories(updated_at DESC);
+  CREATE TABLE IF NOT EXISTS bot_memories (
+    id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, category TEXT NOT NULL, content TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'automatic', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS bot_memories_bot_updated_idx ON bot_memories(bot_id,updated_at DESC);
+`);
+
+function recordSchemaVersion(db, version, name) {
+  db.prepare('INSERT OR IGNORE INTO schema_migrations(version,name,applied_at) VALUES(?,?,?)').run(version, name, Date.now());
+}
+recordSchemaVersion(master, 1, 'master-data-and-revisions');
+recordSchemaVersion(master, 2, 'bot-avatar-shape');
+recordSchemaVersion(master, 3, 'bot-director-pin');
+recordSchemaVersion(master, 4, 'saved-bot-teams');
+recordSchemaVersion(runtime, 1, 'runtime-history-and-scheduler');
+recordSchemaVersion(runtime, 2, 'per-bot-long-term-memory');
+
+const botSnapshot = bot => ({
+  id: bot.id, name: bot.name, role: bot.role, color: bot.color, position: bot.position,
+  genderPresentation: bot.genderPresentation, conversationStyle: bot.conversationStyle,
+  avatarShape: bot.avatarShape, isDirector: !!bot.isDirector
+});
+const routineSnapshot = routine => ({
+  id: routine.id, name: routine.name, freq: routine.freq, botId: routine.botId, task: routine.task,
+  time: routine.time, timezone: routine.timezone, weekday: routine.weekday,
+  anchorDate: routine.anchorDate, enabled: !!routine.enabled
+});
+
+const addRevision = master.prepare(`INSERT INTO master_revisions(entity_type,entity_id,version,action,snapshot_json,changed_at,changed_by)
+  VALUES(@entityType,@entityId,@version,@action,@snapshot,@changedAt,@changedBy)`);
+
+function saveRevision(entityType, entityId, version, action, snapshot, changedAt, changedBy) {
+  addRevision.run({ entityType, entityId, version, action, snapshot: JSON.stringify(snapshot), changedAt, changedBy });
+}
+
+function teamSnapshot(team) { return { id: team.id, name: team.name, botIds: team.botIds || [] }; }
+function activeBotIds() { return new Set(master.prepare('SELECT id FROM bots WHERE archived_at IS NULL').all().map(row => row.id)); }
+function normalizeTeam(input, { requireId = false } = {}) {
+  if (!input || (requireId && (typeof input.id !== 'string' || !input.id))) throw new Error('Invalid Bot team');
+  const name = typeof input.name === 'string' ? input.name.trim() : '';
+  if (!name || name.length > 80) throw new Error('Team name must be 1–80 characters');
+  if (!Array.isArray(input.botIds) || input.botIds.length < 1 || input.botIds.length > 30) throw new Error('A team must contain 1–30 Bots');
+  const known = activeBotIds();
+  const botIds = [];
+  for (const id of input.botIds) {
+    if (typeof id !== 'string' || !known.has(id)) throw new Error('A team member is not an active Bot');
+    if (!botIds.includes(id)) botIds.push(id);
+  }
+  return { id: input.id, name, botIds };
+}
+function listTeams() {
+  const teams = master.prepare('SELECT id,name,version,created_at AS createdAt,updated_at AS updatedAt FROM bot_teams WHERE archived_at IS NULL ORDER BY updated_at DESC,name').all();
+  const membersStmt = master.prepare(`SELECT m.team_id AS teamId,m.bot_id AS botId,b.name AS botName,m.position
+    FROM bot_team_members m JOIN bots b ON b.id=m.bot_id AND b.archived_at IS NULL WHERE m.team_id=? ORDER BY m.position`);
+  return teams.map(team => {
+    const members = membersStmt.all(team.id);
+    return { ...team, members, botIds: members.map(member => member.botId) };
+  });
+}
+const writeTeam = master.transaction((input, options = {}) => {
+  const normalized = normalizeTeam(input, { requireId: !!input.id });
+  const now = Date.now();
+  const changedBy = String(options.changedBy || 'local-user').slice(0, 100);
+  const id = normalized.id || 'team_' + now.toString(36) + Math.random().toString(36).slice(2, 8);
+  const old = master.prepare('SELECT * FROM bot_teams WHERE id=?').get(id);
+  if (normalized.id && (!old || old.archived_at !== null)) throw new Error('Bot team not found');
+  const oldBotIds = old ? master.prepare('SELECT bot_id FROM bot_team_members WHERE team_id=? ORDER BY position').all(id).map(row => row.bot_id) : [];
+  const changed = !old || old.name !== normalized.name || JSON.stringify(oldBotIds) !== JSON.stringify(normalized.botIds);
+  const version = old ? old.version + (changed ? 1 : 0) : 1;
+  if (!old) master.prepare('INSERT INTO bot_teams(id,name,version,created_at,updated_at,archived_at) VALUES(?,?,?,?,?,NULL)').run(id, normalized.name, version, now, now);
+  else if (changed) master.prepare('UPDATE bot_teams SET name=?,version=?,updated_at=? WHERE id=?').run(normalized.name, version, now, id);
+  if (changed) {
+    master.prepare('DELETE FROM bot_team_members WHERE team_id=?').run(id);
+    const addMember = master.prepare('INSERT INTO bot_team_members(team_id,bot_id,position) VALUES(?,?,?)');
+    normalized.botIds.forEach((botId, position) => addMember.run(id, botId, position));
+    saveRevision('team', id, version, old ? 'updated' : 'created', teamSnapshot({ id, name: normalized.name, botIds: normalized.botIds }), now, changedBy);
+  }
+  return { id, name: normalized.name, botIds: normalized.botIds, version, createdAt: old ? old.created_at : now, updatedAt: changed ? now : old.updated_at };
+});
+function saveTeam(input, options) {
+  const saved = writeTeam(input, options);
+  // Return the database's authoritative, joined representation—not merely
+  // the submitted payload. This makes a failed/partial member write visible
+  // immediately instead of leaving a named but empty team in the UI.
+  const persisted = listTeams().find(team => team.id === saved.id);
+  if (!persisted || persisted.botIds.length !== saved.botIds.length || persisted.botIds.some((id, index) => id !== saved.botIds[index])) {
+    throw new Error('Team members were not saved. Please try again.');
+  }
+  return persisted;
+}
+const archiveTeam = master.transaction((id, options = {}) => {
+  const team = master.prepare('SELECT * FROM bot_teams WHERE id=? AND archived_at IS NULL').get(id);
+  if (!team) return false;
+  const now = Date.now(); const version = team.version + 1;
+  const botIds = master.prepare('SELECT bot_id FROM bot_team_members WHERE team_id=? ORDER BY position').all(id).map(row => row.bot_id);
+  master.prepare('UPDATE bot_teams SET archived_at=?,updated_at=?,version=? WHERE id=?').run(now, now, version, id);
+  if (JSON.parse(master.prepare("SELECT value FROM app_meta WHERE key='active_team'").get()?.value || 'null') === id) master.prepare("DELETE FROM app_meta WHERE key='active_team'").run();
+  saveRevision('team', id, version, 'archived', teamSnapshot({ id, name: team.name, botIds }), now, String(options.changedBy || 'local-user').slice(0, 100));
+  return true;
+});
+function selectTeam(id) {
+  if (id !== null && id !== undefined && !master.prepare('SELECT 1 FROM bot_teams WHERE id=? AND archived_at IS NULL').get(id)) throw new Error('Bot team not found');
+  master.prepare("INSERT INTO app_meta(key,value) VALUES('active_team',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(JSON.stringify(id || null));
+  return id || null;
+}
+
+const persistMasterState = master.transaction((state, options = {}) => {
+  const now = Date.now();
+  const changedBy = String(options.changedBy || 'local-user').slice(0, 100);
+  const botIds = new Set(state.bots.map(bot => bot.id));
+  const routineIds = new Set();
+  const savedRoutines = [];
+
+  const upsertBot = master.prepare(`INSERT INTO bots(id,name,role,color,position,gender_presentation,conversation_style,avatar_shape,is_director,version,created_at,updated_at,archived_at)
+    VALUES(@id,@name,@role,@color,@position,@gender,@style,@shape,@isDirector,1,@now,@now,NULL)
+    ON CONFLICT(id) DO UPDATE SET name=excluded.name,role=excluded.role,color=excluded.color,position=excluded.position,
+      gender_presentation=excluded.gender_presentation,conversation_style=excluded.conversation_style,avatar_shape=excluded.avatar_shape,is_director=excluded.is_director,
+      version=CASE WHEN bots.name!=excluded.name OR bots.role!=excluded.role OR bots.color!=excluded.color OR bots.position!=excluded.position
+        OR bots.gender_presentation!=excluded.gender_presentation OR bots.conversation_style!=excluded.conversation_style OR bots.avatar_shape!=excluded.avatar_shape OR bots.is_director!=excluded.is_director OR bots.archived_at IS NOT NULL
+        THEN bots.version+1 ELSE bots.version END,
+      updated_at=CASE WHEN bots.name!=excluded.name OR bots.role!=excluded.role OR bots.color!=excluded.color OR bots.position!=excluded.position
+        OR bots.gender_presentation!=excluded.gender_presentation OR bots.conversation_style!=excluded.conversation_style OR bots.avatar_shape!=excluded.avatar_shape OR bots.is_director!=excluded.is_director OR bots.archived_at IS NOT NULL
+        THEN excluded.updated_at ELSE bots.updated_at END,
+      archived_at=NULL`);
+  const getBot = master.prepare('SELECT * FROM bots WHERE id=?');
+  state.bots.forEach((bot, position) => {
+    const previous = getBot.get(bot.id);
+    const normalized = {
+      id: bot.id, name: bot.name, role: String(bot.role || ''), color: String(bot.color || ''), position,
+      genderPresentation: ['female', 'neutral', 'male'].includes(bot.genderPresentation) ? bot.genderPresentation : 'female',
+      conversationStyle: ['playful', 'warm', 'professional'].includes(bot.conversationStyle) ? bot.conversationStyle : 'playful',
+      avatarShape: ['blob', 'circle', 'squircle', 'square', 'diamond', 'triangle', 'capsule', 'flower', 'clover', 'hexagon', 'star', 'cross'].includes(bot.avatarShape) ? bot.avatarShape : 'blob',
+      isDirector: bot.isDirector === true
+    };
+    const wasArchived = previous && previous.archived_at !== null;
+    const oldSnapshot = previous && botSnapshot({ ...previous, genderPresentation: previous.gender_presentation, conversationStyle: previous.conversation_style, avatarShape: previous.avatar_shape, isDirector: !!previous.is_director });
+    upsertBot.run({ ...normalized, role: normalized.role, gender: normalized.genderPresentation, style: normalized.conversationStyle, shape: normalized.avatarShape, isDirector: normalized.isDirector ? 1 : 0, now });
+    const current = getBot.get(bot.id);
+    const snapshot = botSnapshot(normalized);
+    if (!previous || wasArchived || JSON.stringify(oldSnapshot) !== JSON.stringify(snapshot)) {
+      saveRevision('bot', bot.id, current.version, !previous ? 'created' : wasArchived ? 'restored' : 'updated', snapshot, now, changedBy);
+    }
+  });
+
+  const activeBots = master.prepare('SELECT * FROM bots WHERE archived_at IS NULL').all();
+  for (const previous of activeBots) {
+    if (botIds.has(previous.id)) continue;
+    const version = previous.version + 1;
+    const snapshot = botSnapshot({ ...previous, genderPresentation: previous.gender_presentation, conversationStyle: previous.conversation_style, avatarShape: previous.avatar_shape, isDirector: !!previous.is_director });
+    master.prepare('UPDATE bots SET archived_at=?,updated_at=?,version=? WHERE id=?').run(now, now, version, previous.id);
+    saveRevision('bot', previous.id, version, 'archived', snapshot, now, changedBy);
+  }
+
+  const upsertRoutine = master.prepare(`INSERT INTO routine_definitions(id,name,freq,bot_id,task,run_time,timezone,weekday,anchor_date,enabled,version,created_at,updated_at,deleted_at)
+    VALUES(@id,@name,@freq,@botId,@task,@time,@timezone,@weekday,@anchorDate,@enabled,1,@now,@now,NULL)
+    ON CONFLICT(id) DO UPDATE SET name=excluded.name,freq=excluded.freq,bot_id=excluded.bot_id,task=excluded.task,
+      run_time=excluded.run_time,timezone=excluded.timezone,weekday=excluded.weekday,anchor_date=excluded.anchor_date,
+      enabled=excluded.enabled,
+      version=CASE WHEN routine_definitions.name!=excluded.name OR routine_definitions.freq!=excluded.freq OR routine_definitions.bot_id!=excluded.bot_id
+        OR routine_definitions.task!=excluded.task OR routine_definitions.run_time!=excluded.run_time OR routine_definitions.timezone!=excluded.timezone
+        OR routine_definitions.weekday!=excluded.weekday OR routine_definitions.anchor_date!=excluded.anchor_date
+        OR routine_definitions.enabled!=excluded.enabled OR routine_definitions.deleted_at IS NOT NULL
+        THEN routine_definitions.version+1 ELSE routine_definitions.version END,
+      updated_at=CASE WHEN routine_definitions.name!=excluded.name OR routine_definitions.freq!=excluded.freq OR routine_definitions.bot_id!=excluded.bot_id
+        OR routine_definitions.task!=excluded.task OR routine_definitions.run_time!=excluded.run_time OR routine_definitions.timezone!=excluded.timezone
+        OR routine_definitions.weekday!=excluded.weekday OR routine_definitions.anchor_date!=excluded.anchor_date
+        OR routine_definitions.enabled!=excluded.enabled OR routine_definitions.deleted_at IS NOT NULL
+        THEN excluded.updated_at ELSE routine_definitions.updated_at END,deleted_at=NULL`);
+  const getRoutine = master.prepare('SELECT * FROM routine_definitions WHERE id=?');
+  for (const r of (Array.isArray(state.routines) ? state.routines : [])) {
+    if (!r || typeof r.id !== 'string' || typeof r.name !== 'string') continue;
+    if (r.botId && !botIds.has(r.botId)) throw new Error('Routine ' + r.id + ' is assigned to an unknown Bot');
+    if (r.freq && !['Once', 'Daily', 'Every week', 'Every 2 weeks'].includes(r.freq)) throw new Error('Routine ' + r.id + ' has an unsupported schedule');
+    const normalized = {
+      id: r.id, name: r.name.slice(0, 200), freq: String(r.freq || 'Daily'), botId: r.botId || null,
+      task: String(r.task || r.name).slice(0, 4000), time: /^\d{2}:\d{2}$/.test(r.time) ? r.time : '09:00',
+      timezone: String(r.timezone || 'Asia/Shanghai').slice(0, 100), weekday: Number.isInteger(r.weekday) ? r.weekday : 1,
+      anchorDate: String(r.anchorDate || new Date().toISOString().slice(0, 10)), enabled: r.enabled === true
+    };
+    const previous = getRoutine.get(normalized.id);
+    const oldSnapshot = previous && routineSnapshot({ ...previous, botId: previous.bot_id, time: previous.run_time, anchorDate: previous.anchor_date });
+    const snapshot = routineSnapshot(normalized);
+    upsertRoutine.run({ ...normalized, botId: normalized.botId, time: normalized.time, anchorDate: normalized.anchorDate, enabled: normalized.enabled ? 1 : 0, now });
+    const current = getRoutine.get(normalized.id);
+    const changed = !previous || previous.deleted_at !== null || JSON.stringify(oldSnapshot) !== JSON.stringify(snapshot);
+    if (changed) saveRevision('routine', normalized.id, current.version, !previous ? 'created' : previous.deleted_at !== null ? 'restored' : 'updated', snapshot, now, changedBy);
+    routineIds.add(normalized.id);
+    savedRoutines.push({ ...normalized, version: current.version, changed, nextRunAt: r.nextRunAt, lastRunAt: r.lastRunAt });
+  }
+
+  for (const previous of master.prepare('SELECT * FROM routine_definitions WHERE deleted_at IS NULL').all()) {
+    if (routineIds.has(previous.id)) continue;
+    const version = previous.version + 1;
+    const snapshot = routineSnapshot({ ...previous, botId: previous.bot_id, time: previous.run_time, anchorDate: previous.anchor_date });
+    master.prepare('UPDATE routine_definitions SET deleted_at=?,updated_at=?,version=? WHERE id=?').run(now, now, version, previous.id);
+    saveRevision('routine', previous.id, version, 'deleted', snapshot, now, changedBy);
+  }
+
+  const settings = { ...(state.settings || {}) };
+  delete settings.apiKey;
+  const putMeta = master.prepare('INSERT INTO app_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value');
+  for (const [key, value] of Object.entries({ initialized: true, active: state.active || null, settings, onboarded: !!state.onboarded })) {
+    putMeta.run(key, JSON.stringify(value));
+  }
+  return savedRoutines;
+});
+
+const persistRuntimeMessages = runtime.transaction(bots => {
+  const clear = runtime.prepare('DELETE FROM messages WHERE bot_id=?');
+  const add = runtime.prepare('INSERT INTO messages(bot_id,position,data) VALUES(?,?,?)');
+  for (const bot of bots) {
+    clear.run(bot.id);
+    bot.messages.forEach((message, position) => add.run(bot.id, position, JSON.stringify(message)));
+  }
+});
+
+const syncRoutineRuntime = runtime.transaction(routines => {
+  const getRuntime = runtime.prepare('SELECT * FROM routine_runtime WHERE routine_id=?');
+  const putRuntime = runtime.prepare(`INSERT INTO routine_runtime(routine_id,definition_version,next_run_at,last_run_at,last_status,last_error,last_result)
+    VALUES(@id,@version,@nextRunAt,@lastRunAt,NULL,NULL,NULL)
+    ON CONFLICT(routine_id) DO UPDATE SET definition_version=excluded.definition_version,
+      next_run_at=CASE WHEN routine_runtime.definition_version!=excluded.definition_version THEN NULL ELSE routine_runtime.next_run_at END,
+      last_run_at=CASE WHEN routine_runtime.definition_version!=excluded.definition_version THEN NULL ELSE routine_runtime.last_run_at END,
+      last_status=CASE WHEN routine_runtime.definition_version!=excluded.definition_version THEN NULL ELSE routine_runtime.last_status END,
+      last_error=CASE WHEN routine_runtime.definition_version!=excluded.definition_version THEN NULL ELSE routine_runtime.last_error END,
+      last_result=CASE WHEN routine_runtime.definition_version!=excluded.definition_version THEN NULL ELSE routine_runtime.last_result END`);
+  for (const routine of routines) {
+    const current = getRuntime.get(routine.id);
+    putRuntime.run({ id: routine.id, version: routine.version, nextRunAt: current ? current.next_run_at : (routine.nextRunAt || null), lastRunAt: current ? current.last_run_at : (routine.lastRunAt || null) });
+  }
+});
+
+function readState() {
+  const initialized = master.prepare("SELECT value FROM app_meta WHERE key='initialized'").get();
+  if (!initialized) return { initialized: false, state: null };
+  const bots = master.prepare('SELECT id,name,role,color,gender_presentation AS genderPresentation,conversation_style AS conversationStyle,avatar_shape AS avatarShape,is_director AS isDirector,version FROM bots WHERE archived_at IS NULL ORDER BY position').all().map(bot => ({
+    ...bot,
+    isDirector: !!bot.isDirector,
+    messages: runtime.prepare('SELECT data FROM messages WHERE bot_id=? ORDER BY position').all(bot.id).map(row => JSON.parse(row.data))
+  }));
+  const routines = runtime.prepare(`SELECT d.id,d.name,d.freq,d.bot_id AS botId,d.task,d.run_time AS time,d.timezone,d.weekday,d.anchor_date AS anchorDate,d.enabled,d.version,
+      r.next_run_at AS nextRunAt,r.last_run_at AS lastRunAt,r.last_status AS lastStatus,r.last_error AS lastError
+    FROM masterdb.routine_definitions d LEFT JOIN routine_runtime r ON r.routine_id=d.id WHERE d.deleted_at IS NULL ORDER BY d.rowid`).all()
+    .map(routine => ({ ...routine, enabled: !!routine.enabled }));
+  const config = Object.fromEntries(master.prepare('SELECT key,value FROM app_meta WHERE key!=?').all('initialized').map(row => [row.key, JSON.parse(row.value)]));
+  return { initialized: true, state: { bots, routines, teams: listTeams(), activeTeam: config.active_team || null, active: config.active || null, settings: config.settings || {}, onboarded: !!config.onboarded } };
+}
+
+function replaceState(state, options = {}) {
+  if (!state || !Array.isArray(state.bots) || state.bots.length > 100) throw new Error('Invalid state payload');
+  const botIds = new Set();
+  for (const bot of state.bots) {
+    if (!bot || typeof bot.id !== 'string' || bot.id.length > 100 || botIds.has(bot.id) || typeof bot.name !== 'string' || bot.name.length > 100 || !Array.isArray(bot.messages) || bot.messages.length > 20000) throw new Error('Invalid Bot data');
+    botIds.add(bot.id);
+  }
+  let nextState = state;
+  if (pendingChatRoutineIds.size) {
+    const current = readState().state;
+    const routines = Array.isArray(state.routines) ? state.routines.slice() : [];
+    let merged = false;
+    for (const id of pendingChatRoutineIds) {
+      if (routines.some(routine => routine.id === id)) {
+        pendingChatRoutineIds.delete(id); // the client has observed the server-created task
+        continue;
+      }
+      const routine = current && current.routines.find(item => item.id === id);
+      if (!routine || !state.bots.some(bot => bot.id === routine.botId)) {
+        pendingChatRoutineIds.delete(id);
+        continue;
+      }
+      routines.push(routine);
+      merged = true;
+    }
+    if (merged) nextState = { ...state, routines };
+  }
+  const totalBytes = Buffer.byteLength(JSON.stringify(nextState));
+  if (totalBytes > 10 * 1024 * 1024) throw new Error('State exceeds 10 MB limit');
+  const savedRoutines = persistMasterState(nextState, options);
+  persistRuntimeMessages(nextState.bots);
+  syncRoutineRuntime(savedRoutines);
+}
+
+function createScheduledRoutine(routine, options = {}) {
+  const current = readState();
+  if (!current.initialized || !current.state) throw new Error('Bot state has not been initialized');
+  if (!routine || typeof routine.id !== 'string' || typeof routine.botId !== 'string') throw new Error('Invalid scheduled task');
+  if (!current.state.bots.some(bot => bot.id === routine.botId)) throw new Error('Assigned Bot no longer exists');
+  if (current.state.routines.some(item => item.id === routine.id)) throw new Error('Scheduled task already exists');
+  const savedRoutines = persistMasterState({ ...current.state, routines: [...current.state.routines, routine] }, options);
+  syncRoutineRuntime(savedRoutines);
+  pendingChatRoutineIds.add(routine.id);
+  return readState().state.routines.find(item => item.id === routine.id);
+}
+
+const memoryUpsert = runtime.prepare(`INSERT INTO memories(id,content,tags,created_at,updated_at) VALUES(@id,@content,@tags,@now,@now)
+  ON CONFLICT(id) DO UPDATE SET content=excluded.content,tags=excluded.tags,updated_at=excluded.updated_at`);
+const listMemories = runtime.prepare('SELECT id,content,tags,created_at AS createdAt,updated_at AS updatedAt FROM memories ORDER BY updated_at DESC');
+const deleteMemoryStmt = runtime.prepare('DELETE FROM memories WHERE id=?');
+// Cross-file reads use SQLite ATTACH; all writes remain transactions local to one file.
+runtime.exec(`ATTACH DATABASE '${masterPath.replace(/'/g, "''")}' AS masterdb`);
+const botMemoryListStmt = runtime.prepare(`SELECT m.id,m.bot_id AS botId,b.name AS botName,m.category,m.content,m.source,
+  m.created_at AS createdAt,m.updated_at AS updatedAt FROM bot_memories m
+  LEFT JOIN masterdb.bots b ON b.id=m.bot_id WHERE (? IS NULL OR m.bot_id=?) ORDER BY m.updated_at DESC`);
+const botMemoryByIdStmt = runtime.prepare('SELECT * FROM bot_memories WHERE id=?');
+const botMemoryDeleteStmt = runtime.prepare('DELETE FROM bot_memories WHERE id=?');
+const dueRoutinesStmt = runtime.prepare(`SELECT d.id,d.name,d.freq,d.bot_id,d.task,d.run_time AS time,d.timezone,d.weekday,d.anchor_date AS anchorDate,d.enabled,d.version,
+    r.next_run_at,r.last_run_at,b.name AS bot_name,b.role AS bot_role,b.gender_presentation AS bot_gender,b.conversation_style AS bot_style
+  FROM masterdb.routine_definitions d JOIN routine_runtime r ON r.routine_id=d.id
+  JOIN masterdb.bots b ON b.id=d.bot_id AND b.archived_at IS NULL
+  WHERE d.deleted_at IS NULL AND d.enabled=1 AND r.definition_version=d.version AND r.next_run_at IS NOT NULL AND r.next_run_at<=?
+  ORDER BY r.next_run_at LIMIT 10`);
+const unscheduledRoutinesStmt = runtime.prepare(`SELECT d.id,d.name,d.freq,d.bot_id,d.task,d.run_time AS time,d.timezone,d.weekday,d.anchor_date AS anchorDate,d.enabled,d.version,
+    r.next_run_at,r.last_run_at FROM masterdb.routine_definitions d JOIN routine_runtime r ON r.routine_id=d.id
+  WHERE d.deleted_at IS NULL AND d.enabled=1 AND r.definition_version=d.version AND r.next_run_at IS NULL
+    AND (d.freq!='Once' OR r.last_run_at IS NULL) ORDER BY d.rowid`);
+const routineById = runtime.prepare(`SELECT d.*,r.next_run_at,r.last_run_at,r.definition_version,b.name AS bot_name,b.role AS bot_role,
+    b.gender_presentation AS bot_gender,b.conversation_style AS bot_style
+  FROM masterdb.routine_definitions d LEFT JOIN routine_runtime r ON r.routine_id=d.id
+  LEFT JOIN masterdb.bots b ON b.id=d.bot_id WHERE d.id=? AND d.deleted_at IS NULL`);
+const setRoutineNextStmt = runtime.prepare(`INSERT INTO routine_runtime(routine_id,definition_version,next_run_at) VALUES(?,?,?)
+  ON CONFLICT(routine_id) DO UPDATE SET next_run_at=excluded.next_run_at WHERE routine_runtime.definition_version=excluded.definition_version`);
+const taskListStmt = runtime.prepare(`SELECT d.id,d.name,d.task,d.freq,d.run_time AS time,d.timezone,d.weekday,d.anchor_date AS anchorDate,d.enabled,d.version,
+    r.next_run_at AS nextRunAt,r.last_run_at AS lastRunAt,r.last_status AS lastStatus,r.last_result AS lastResult,r.last_error AS lastError
+  FROM masterdb.routine_definitions d LEFT JOIN routine_runtime r ON r.routine_id=d.id
+  WHERE d.bot_id=? AND d.deleted_at IS NULL ORDER BY d.enabled DESC,r.next_run_at,d.rowid`);
+const routineUpdatesStmt = runtime.prepare(`SELECT id,routine_id AS routineId,finished_at AS finishedAt,routine_name AS routineName,bot_id AS botId,
+    '[Scheduled routine: ' || routine_name || ']' || char(10) || task AS task,result
+  FROM routine_runs WHERE status='completed' AND finished_at>? ORDER BY finished_at LIMIT 50`);
+const routineRunsStmt = runtime.prepare('SELECT id,routine_id AS routineId,scheduled_at AS scheduledAt,started_at AS startedAt,finished_at AS finishedAt,status,result,error FROM routine_runs WHERE routine_id=? ORDER BY id DESC LIMIT 20');
+const listRoutinesStmt = runtime.prepare(`SELECT d.id,d.name,d.freq,d.bot_id AS botId,d.task,d.run_time AS time,d.timezone,d.weekday,d.anchor_date AS anchorDate,d.enabled,d.version,
+  r.next_run_at AS nextRunAt,r.last_run_at AS lastRunAt,r.last_status AS lastStatus,r.last_error AS lastError
+  FROM masterdb.routine_definitions d LEFT JOIN routine_runtime r ON r.routine_id=d.id WHERE d.deleted_at IS NULL ORDER BY d.rowid`);
+
+const claimRoutineRunTxn = runtime.transaction((routine, now, nextAt) => {
+  const current = routineById.get(routine.id);
+  if (!current || !current.enabled || current.version !== routine.version || !current.next_run_at || current.next_run_at > now) return null;
+  const changed = runtime.prepare(`UPDATE routine_runtime SET next_run_at=?,last_run_at=? WHERE routine_id=? AND definition_version=? AND next_run_at<=?`)
+    .run(nextAt, now, routine.id, routine.version, now).changes;
+  if (!changed) return null;
+  return runtime.prepare(`INSERT INTO routine_runs(routine_id,definition_version,scheduled_at,started_at,status,result,error,task,routine_name,bot_id)
+    VALUES(?,?,?,?,?,?,NULL,?,?,?)`).run(routine.id, routine.version, current.next_run_at, now, 'running', null, routine.task, routine.name, routine.bot_id).lastInsertRowid;
+});
+const finishRoutineRunTxn = runtime.transaction((id, status, result, error) => {
+  const run = runtime.prepare('SELECT routine_id FROM routine_runs WHERE id=?').get(id);
+  if (!run) return;
+  const finishedAt = Date.now();
+  runtime.prepare('UPDATE routine_runs SET finished_at=?,status=?,result=?,error=? WHERE id=?').run(finishedAt, status, result || null, error || null, id);
+  runtime.prepare('UPDATE routine_runtime SET last_status=?,last_result=?,last_error=? WHERE routine_id=?')
+    .run(status, result || null, error || null, run.routine_id);
+});
+const recoverInterruptedRunsTxn = runtime.transaction(now => {
+  const interrupted = runtime.prepare("SELECT DISTINCT routine_id FROM routine_runs WHERE status='running'").all();
+  runtime.prepare("UPDATE routine_runs SET status='failed',finished_at=?,error='Server restarted while this run was in progress.' WHERE status='running'").run(now);
+  for (const item of interrupted) {
+    const routine = routineById.get(item.routine_id);
+    if (routine) {
+      runtime.prepare("UPDATE routine_runtime SET last_status='failed',last_error='Server restarted while this run was in progress.',next_run_at=CASE WHEN ? THEN ? ELSE next_run_at END WHERE routine_id=? AND definition_version=?")
+        .run(routine.enabled, now, item.routine_id, routine.version);
+    }
+  }
+  return interrupted.length;
+});
+const appendScheduledMessagesTxn = runtime.transaction((botId, task, result, now, runId) => {
+  const position = runtime.prepare('SELECT COALESCE(MAX(position),-1)+1 AS n FROM messages WHERE bot_id=?').get(botId).n;
+  const insert = runtime.prepare('INSERT INTO messages(bot_id,position,data) VALUES(?,?,?)');
+  insert.run(botId, position, JSON.stringify({ role: 'user', content: task, time: now, routineRunId: runId }));
+  insert.run(botId, position + 1, JSON.stringify({ role: 'assistant', content: result, time: now + 1, routineRunId: runId }));
+});
+
+function tokenize(text) {
+  const normalized = String(text || '').toLowerCase();
+  const tokens = normalized.match(/[a-z0-9_]{2,}/g) || [];
+  const cjk = normalized.match(/[\u3400-\u9fff]+/g) || [];
+  cjk.forEach(run => { for (let i = 0; i < run.length; i++) { tokens.push(run[i]); if (i + 1 < run.length) tokens.push(run.slice(i, i + 2)); } });
+  return tokens;
+}
+function searchMemories(query, limit = 6) {
+  const queryTokens = new Set(tokenize(query));
+  if (!queryTokens.size) return [];
+  return listMemories.all().map(row => {
+    const tags = JSON.parse(row.tags || '[]');
+    const tokens = new Set([...tokenize(row.content), ...tags.flatMap(tokenize)]);
+    let score = 0; queryTokens.forEach(token => { if (tokens.has(token)) score++; });
+    return { ...row, tags, score };
+  }).filter(row => row.score > 0).sort((a, b) => b.score - a.score || b.updatedAt - a.updatedAt).slice(0, limit);
+}
+function normalizeMemory(memory) {
+  if (!memory || typeof memory.content !== 'string' || !memory.content.trim() || memory.content.length > 2000) throw new Error('Memory must be 1–2,000 characters');
+  if (/(password|passcode|api.?key|secret|token|credit.?card|\bssn\b|密码|口令|密钥|信用卡|身份证号)/i.test(memory.content)) throw new Error('Secrets and highly sensitive details cannot be saved to long-term memory');
+  const tags = Array.isArray(memory.tags) ? memory.tags.filter(t => typeof t === 'string').map(t => t.trim().slice(0, 40)).filter(Boolean).slice(0, 10) : [];
+  const now = Date.now();
+  const id = typeof memory.id === 'string' && memory.id.length < 100 ? memory.id : 'mem_' + now.toString(36) + Math.random().toString(36).slice(2, 8);
+  memoryUpsert.run({ id, content: memory.content.trim(), tags: JSON.stringify(tags), now });
+  return { id, content: memory.content.trim(), tags, createdAt: now, updatedAt: now };
+}
+
+const BOT_MEMORY_CATEGORIES = ['work-history', 'voice', 'rapport', 'context'];
+const BOT_MEMORY_SENSITIVE = /(password|passcode|api.?key|secret|token|credit.?card|\bssn\b|密码|口令|密钥|信用卡|身份证号)/i;
+const botMemoryDuplicateStmt = runtime.prepare('SELECT id,created_at FROM bot_memories WHERE bot_id=? AND lower(trim(content))=lower(trim(?)) LIMIT 1');
+const botMemoryInsertStmt = runtime.prepare(`INSERT INTO bot_memories(id,bot_id,category,content,source,created_at,updated_at)
+  VALUES(@id,@botId,@category,@content,@source,@now,@now)`);
+const botMemoryUpdateStmt = runtime.prepare('UPDATE bot_memories SET category=?,content=?,source=?,updated_at=? WHERE id=?');
+function normalizeBotMemory(memory, { source = 'manual' } = {}) {
+  if (!memory || typeof memory.botId !== 'string' || !master.prepare('SELECT 1 FROM bots WHERE id=? AND archived_at IS NULL').get(memory.botId)) throw new Error('Choose an active Bot for this memory');
+  if (typeof memory.content !== 'string' || !memory.content.trim() || memory.content.length > 1200) throw new Error('Bot memory must be 1–1,200 characters');
+  if (BOT_MEMORY_SENSITIVE.test(memory.content)) throw new Error('Secrets and highly sensitive details cannot be saved to Bot memory');
+  const category = BOT_MEMORY_CATEGORIES.includes(memory.category) ? memory.category : 'context';
+  const now = Date.now();
+  const content = memory.content.trim();
+  const duplicate = botMemoryDuplicateStmt.get(memory.botId, content);
+  if (duplicate) {
+    botMemoryUpdateStmt.run(category, content, source, now, duplicate.id);
+    return { id: duplicate.id, botId: memory.botId, category, content, source, createdAt: duplicate.created_at, updatedAt: now };
+  }
+  const id = typeof memory.id === 'string' && memory.id.length < 100 ? memory.id : 'botmem_' + now.toString(36) + Math.random().toString(36).slice(2, 8);
+  botMemoryInsertStmt.run({ id, botId: memory.botId, category, content, source, now });
+  return { id, botId: memory.botId, category, content, source, createdAt: now, updatedAt: now };
+}
+function updateBotMemory(id, changes) {
+  const old = botMemoryByIdStmt.get(id);
+  if (!old) return null;
+  if (!changes || typeof changes.content !== 'string' || !changes.content.trim() || changes.content.length > 1200) throw new Error('Bot memory must be 1–1,200 characters');
+  if (BOT_MEMORY_SENSITIVE.test(changes.content)) throw new Error('Secrets and highly sensitive details cannot be saved to Bot memory');
+  const category = BOT_MEMORY_CATEGORIES.includes(changes.category) ? changes.category : old.category;
+  const content = changes.content.trim();
+  const duplicate = botMemoryDuplicateStmt.get(old.bot_id, content);
+  if (duplicate && duplicate.id !== id) throw new Error('This Bot already has the same memory');
+  const now = Date.now();
+  botMemoryUpdateStmt.run(category, content, 'manual', now, id);
+  return { id, botId: old.bot_id, category, content, source: 'manual', createdAt: old.created_at, updatedAt: now };
+}
+function searchBotMemories(botId, query, limit = 8) {
+  const queryTokens = new Set(tokenize(query));
+  if (!queryTokens.size) return [];
+  return botMemoryListStmt.all(botId, botId).map(row => {
+    const tokens = new Set([...tokenize(row.content), ...tokenize(row.category.replace(/-/g, ' '))]);
+    let score = 0;
+    queryTokens.forEach(token => { if (tokens.has(token)) score++; });
+    return { ...row, score };
+  }).filter(row => row.score > 0).sort((a, b) => b.score - a.score || b.updatedAt - a.updatedAt).slice(0, limit);
+}
+
+function tableExists(db, table) { return !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table); }
+function importLegacyDatabase() {
+  if (!legacyPath || !fs.existsSync(legacyPath) || master.prepare("SELECT 1 FROM app_meta WHERE key='initialized'").get()) return false;
+  const legacy = new Database(legacyPath, { readonly: true, fileMustExist: true });
+  try {
+    if (!tableExists(legacy, 'bots') || !tableExists(legacy, 'app_meta')) return false;
+    const meta = Object.fromEntries(legacy.prepare('SELECT key,value FROM app_meta').all().map(row => [row.key, row.value]));
+    const oldBots = legacy.prepare('SELECT * FROM bots ORDER BY position').all();
+    const messagesByBot = new Map();
+    if (tableExists(legacy, 'messages')) {
+      for (const row of legacy.prepare('SELECT bot_id,data FROM messages ORDER BY bot_id,position').all()) {
+        if (!messagesByBot.has(row.bot_id)) messagesByBot.set(row.bot_id, []);
+        messagesByBot.get(row.bot_id).push(JSON.parse(row.data));
+      }
+    }
+    const routines = tableExists(legacy, 'routines') ? legacy.prepare('SELECT * FROM routines').all().map(r => ({
+      id: r.id, name: r.name, freq: r.freq, botId: r.bot_id, task: r.task || r.name,
+      time: r.run_time || '09:00', timezone: r.timezone || 'Asia/Shanghai', weekday: r.weekday ?? 1,
+      anchorDate: r.anchor_date || new Date().toISOString().slice(0, 10), enabled: !!r.enabled,
+      nextRunAt: r.next_run_at, lastRunAt: r.last_run_at
+    })) : [];
+    const oldSettings = meta.settings ? JSON.parse(meta.settings) : {};
+    const state = {
+      bots: oldBots.map(bot => ({ id: bot.id, name: bot.name, role: bot.role, color: bot.color,
+        genderPresentation: bot.gender_presentation || 'female', conversationStyle: bot.conversation_style || 'playful',
+        messages: messagesByBot.get(bot.id) || [] })),
+      routines, active: meta.active ? JSON.parse(meta.active) : null,
+      settings: Object.fromEntries(Object.entries(oldSettings).filter(([key]) => key !== 'apiKey')),
+      onboarded: meta.onboarded ? JSON.parse(meta.onboarded) : false
+    };
+    replaceState(state, { changedBy: 'legacy-import' });
+
+    if (tableExists(legacy, 'memories')) {
+      const addMemory = runtime.prepare('INSERT OR IGNORE INTO memories(id,content,tags,created_at,updated_at) VALUES(?,?,?,?,?)');
+      for (const item of legacy.prepare('SELECT id,content,tags,created_at,updated_at FROM memories').all()) addMemory.run(item.id, item.content, item.tags || '[]', item.created_at, item.updated_at);
+    }
+    if (tableExists(legacy, 'routine_runs')) {
+      const columns = new Set(legacy.prepare('PRAGMA table_info(routine_runs)').all().map(column => column.name));
+      const rows = legacy.prepare('SELECT * FROM routine_runs ORDER BY id').all();
+      const addRun = runtime.prepare(`INSERT OR IGNORE INTO routine_runs(id,routine_id,definition_version,scheduled_at,started_at,finished_at,status,result,error,task,routine_name,bot_id)
+        VALUES(@id,@routineId,1,@scheduledAt,@startedAt,@finishedAt,@status,@result,@error,@task,@routineName,@botId)`);
+      for (const run of rows) addRun.run({ id: run.id, routineId: run.routine_id, scheduledAt: run.scheduled_at, startedAt: run.started_at,
+        finishedAt: run.finished_at, status: run.status, result: run.result, error: run.error,
+        task: columns.has('task') ? run.task || '' : '', routineName: columns.has('routine_name') ? run.routine_name || '' : '', botId: columns.has('bot_id') ? run.bot_id || '' : '' });
+    }
+    return true;
+  } finally { legacy.close(); }
+}
+
+importLegacyDatabase();
+
+const listRevisionsStmt = master.prepare(`SELECT revision_id AS revisionId,entity_type AS entityType,entity_id AS entityId,
+  version,action,snapshot_json AS snapshot,changed_at AS changedAt,changed_by AS changedBy
+  FROM master_revisions WHERE (? IS NULL OR entity_type=?) AND (? IS NULL OR entity_id=?) ORDER BY revision_id DESC LIMIT ?`);
+
+module.exports = {
+  readState,
+  replaceState,
+  listTeams,
+  saveTeam,
+  archiveTeam,
+  selectTeam,
+  createScheduledRoutine,
+  paths: { master: masterPath, runtime: runtimePath, legacy: legacyPath },
+  schemaVersions: {
+    master: master.prepare('SELECT version,name,applied_at AS appliedAt FROM schema_migrations ORDER BY version').all(),
+    runtime: runtime.prepare('SELECT version,name,applied_at AS appliedAt FROM schema_migrations ORDER BY version').all()
+  },
+  masterRevisions: ({ entityType = null, entityId = null, limit = 100 } = {}) => listRevisionsStmt.all(entityType, entityType, entityId, entityId, Math.min(500, Math.max(1, limit))).map(row => ({ ...row, snapshot: JSON.parse(row.snapshot) })),
+  listMemories: () => listMemories.all().map(row => ({ ...row, tags: JSON.parse(row.tags || '[]') })),
+  searchMemories,
+  saveMemory: normalizeMemory,
+  deleteMemory: id => deleteMemoryStmt.run(id).changes > 0,
+  listBotMemories: botId => botMemoryListStmt.all(botId || null, botId || null),
+  searchBotMemories,
+  saveBotMemory: memory => normalizeBotMemory(memory, { source: 'automatic' }),
+  createBotMemory: memory => normalizeBotMemory(memory, { source: 'manual' }),
+  updateBotMemory,
+  deleteBotMemory: id => botMemoryDeleteStmt.run(id).changes > 0,
+  clearBotMemories: botId => runtime.prepare('DELETE FROM bot_memories WHERE bot_id=?').run(botId).changes,
+  dueRoutines: now => dueRoutinesStmt.all(now),
+  unscheduledRoutines: () => unscheduledRoutinesStmt.all(),
+  routineById: id => routineById.get(id),
+  setRoutineNext: (routineOrId, time) => {
+    const routine = typeof routineOrId === 'string'
+      ? master.prepare('SELECT id,version FROM routine_definitions WHERE id=? AND deleted_at IS NULL').get(routineOrId)
+      : routineOrId;
+    if (!routine || !Number.isInteger(routine.version)) return false;
+    return setRoutineNextStmt.run(routine.id, routine.version, time).changes > 0;
+  },
+  claimRoutineRun: (routine, now, nextAt) => claimRoutineRunTxn(routine, now, nextAt),
+  finishRoutineRun: (id, status, result, error) => finishRoutineRunTxn(id, status, result, error),
+  appendScheduledMessages: (botId, task, result, now, runId) => appendScheduledMessagesTxn(botId, task, result, now, runId),
+  recentRoutineRuns: id => routineRunsStmt.all(id),
+  listRoutines: () => listRoutinesStmt.all().map(routine => ({ ...routine, enabled: !!routine.enabled })),
+  tasksForBot: id => taskListStmt.all(id).map(task => ({ ...task, enabled: !!task.enabled })),
+  routineUpdatesSince: time => routineUpdatesStmt.all(time),
+  recoverInterruptedRuns: now => recoverInterruptedRunsTxn(now)
+};

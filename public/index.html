@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="zh-CN" data-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -33,10 +33,13 @@
       </label>
 
       <div class="sb-scroll">
-        <div class="sb-label">Bots</div>
+        <div class="sb-label sb-bots-label"><span>Bots</span><span><button id="btn-memories" class="text-btn">Memory</button><button id="btn-knowledge" class="text-btn">Knowledge</button><button id="btn-manage-bots" class="text-btn">Manage</button></span></div>
+        <div class="team-switcher"><select id="team-select" aria-label="Select Bot team"></select><button id="btn-manage-teams" class="text-btn" type="button">Teams</button></div>
+        <div id="director-spotlight"></div>
         <nav id="bot-list" class="sb-list"></nav>
         <div id="routine-sections"></div>
       </div>
+      <div id="bot-context-menu" class="bot-context-menu hidden" role="menu"></div>
 
       <div class="sb-bottom">
         <div class="sb-profile">
@@ -47,6 +50,10 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
           </button>
         </div>
+        <button id="btn-workspace" class="sb-item workspace-item" title="Choose working directory">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+          <span class="workspace-copy"><span>Working directory</span><small id="workspace-name">Choose folder</small></span>
+        </button>
         <button id="btn-connect" class="sb-item sb-upgrade" title="Not part of this clone">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
           <span>Connect apps</span>
@@ -88,6 +95,7 @@
 
       <div id="composer-wrap">
         <div id="attachments-row"></div>
+        <div id="drop-overlay" class="drop-overlay hidden" aria-live="polite">Drop files to attach</div>
         <div id="composer">
           <button id="btn-attach" class="c-icon" title="Attach">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
@@ -102,7 +110,7 @@
           </button>
         </div>
         <div id="loopin-menu" class="hidden"></div>
-        <div id="footnote">Bots can make mistakes. Verify important work. — GrokBot is an unofficial open-source clone.</div>
+        <div id="footnote">Attach up to 10 files (15 MB each): PDF, DOCX, PPTX, Excel, images, or text. Files are read locally in your browser. · Bots can make mistakes.</div>
       </div>
     </main>
 
@@ -131,13 +139,17 @@
         <div id="sp-log" class="sp-log"></div>
       </div>
       <div class="sp-routine">
-        <div class="sp-helper">Routines are recurring tasks this Bot runs on a schedule.</div>
+        <div class="sp-helper">The server runs these tasks on schedule. The server must remain online and have an API key configured.</div>
         <button id="btn-routine" class="ghost-btn wide">Create Routine</button>
       </div>
     </aside>
   </div>
 
-  <input type="file" id="file-input" multiple hidden accept="image/*,.txt,.md,.json,.csv,.js,.py,.html,.css,.xml,.yml,.yaml,.log">
+  <input type="file" id="file-input" multiple hidden accept="image/*,.pdf,.docx,.pptx,.xlsx,.xls,.csv,.txt,.md,.json,.js,.py,.html,.css,.xml,.yml,.yaml,.log">
+  <script src="/vendor/mammoth.browser.min.js"></script>
+  <script src="/vendor/xlsx.full.min.js"></script>
+  <script src="/vendor/jszip.min.js"></script>
+  <script>window.documentParserReady = import('/document-parser.js');</script>
 
   <!-- ===================== Onboarding modal ===================== -->
   <div id="onboard" class="modal hidden">
@@ -163,11 +175,19 @@
       </div>
       <div class="modal-body">
         <label class="field"><span>Bot name</span>
-          <input id="nb-name" type="text" placeholder="e.g. Pipeline Scout" autocomplete="off">
+          <input id="nb-name" type="text" maxlength="40" placeholder="e.g. Pipeline Scout" autocomplete="off">
         </label>
+        <section class="avatar-editor" aria-labelledby="avatar-editor-label">
+          <div class="avatar-preview-wrap"><span id="nb-avatar-preview" class="blob avatar-preview" aria-hidden="true"></span></div>
+          <div class="avatar-editor-label" id="avatar-editor-label">Avatar</div>
+          <div class="avatar-choice-grid" id="nb-avatar-shapes" role="group" aria-label="Avatar shape"></div>
+          <div class="avatar-color-grid" id="nb-avatar-colors" role="group" aria-label="Avatar color"></div>
+        </section>
         <label class="field"><span>What should it do? <em>(becomes its persona)</em></span>
-          <textarea id="nb-role" rows="3" placeholder="e.g. Scans the web for DevRel candidates in the Bay Area and keeps a ranked pipeline table."></textarea>
+          <textarea id="nb-role" rows="3" maxlength="500" placeholder="e.g. Scans the web for DevRel candidates in the Bay Area and keeps a ranked pipeline table."></textarea>
         </label>
+        <label class="field"><span>Gender presentation</span><select id="nb-gender"><option value="female">Woman</option><option value="neutral">Neutral</option><option value="male">Man</option></select></label>
+        <label class="field"><span>Conversation style</span><select id="nb-style"><option value="playful">Warm, playful &amp; lightly flirtatious (non-explicit)</option><option value="warm">Warm &amp; companionable</option><option value="professional">Professional &amp; concise</option></select></label>
         <div class="modal-actions">
           <span class="spacer"></span>
           <button id="nb-cancel" class="btn ghost">Cancel</button>
@@ -177,25 +197,65 @@
     </div>
   </div>
 
+  <!-- ===================== Bot manager ===================== -->
+  <div id="bot-manager" class="modal hidden">
+    <div class="modal-card bot-manager-card">
+      <div class="modal-head"><div><h2>Manage Bots</h2><p class="manager-note">Add, edit, or remove your teammates.</p></div>
+        <button id="manager-close" class="icon-btn" title="Close">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="modal-body"><div id="manager-list" class="manager-list"></div>
+        <div class="modal-actions"><button id="manager-add" class="btn solid">＋ Add Bot</button><span class="spacer"></span><button id="manager-done" class="btn ghost">Done</button></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="team-manager" class="modal hidden">
+    <div class="modal-card team-manager-card">
+      <div class="modal-head"><div><h2>Manage Teams</h2><p class="manager-note">A Bot can belong to multiple saved teams. Switching a team never removes its history or memories.</p></div>
+        <button id="team-manager-close" class="icon-btn" title="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
+      </div>
+      <div class="modal-body">
+        <div id="team-list" class="manager-list"></div>
+        <div class="team-editor">
+          <h3 id="team-editor-title">Create Team</h3>
+          <label class="field"><span>Team name</span><input id="team-name" maxlength="80" placeholder="e.g. Growth Squad"></label>
+          <div class="field"><span>Team members</span><div id="team-members" class="team-members"></div></div>
+          <div class="modal-actions"><button id="team-cancel-edit" class="btn ghost hidden" type="button">Cancel edit</button><span class="spacer"></span><button id="team-save" class="btn solid" type="button">Save Team</button></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- ===================== Routine modal ===================== -->
   <div id="routinemodal" class="modal hidden">
     <div class="modal-card">
-      <div class="modal-head"><h2>Create Routine</h2>
+      <div class="modal-head"><h2 id="rt-title">Create Routine</h2>
         <button id="routinemodal-close" class="icon-btn" title="Close">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
         </button>
       </div>
       <div class="modal-body">
-        <label class="field"><span>Routine name</span>
+        <label class="field"><span>Task name</span>
           <input id="rt-name" type="text" placeholder="e.g. Deepen thin posts" autocomplete="off">
         </label>
-        <label class="field"><span>How often?</span>
+        <label class="field"><span>Task prompt</span><textarea id="rt-task" rows="3" maxlength="4000" placeholder="What should this Bot do at the scheduled time?"></textarea></label>
+        <label class="field"><span>Bot</span><select id="rt-bot"></select></label>
+        <label class="field"><span>Repeat</span>
           <select id="rt-freq">
-            <option value="Daily">Daily</option>
+            <option value="Once">Once</option>
+            <option value="Daily">Every day</option>
             <option value="Every week">Every week</option>
             <option value="Every 2 weeks">Every 2 weeks</option>
           </select>
         </label>
+        <label class="field hidden" id="rt-date-field"><span>Run date</span><input id="rt-date" type="date"></label>
+        <label class="field" id="rt-weekday-field"><span>Day of week</span><select id="rt-weekday"><option value="0">Sunday</option><option value="1">Monday</option><option value="2">Tuesday</option><option value="3">Wednesday</option><option value="4">Thursday</option><option value="5">Friday</option><option value="6">Saturday</option></select></label>
+        <label class="field"><span>Run time</span><input id="rt-time" type="time" value="09:00"></label>
+        <label class="field"><span>Time zone <em>(IANA name)</em></span><input id="rt-timezone" type="text" placeholder="Asia/Shanghai"></label>
+        <label class="field rt-enabled"><input id="rt-enabled" type="checkbox"><span id="rt-enabled-label">Enable this task</span></label>
+        <p id="rt-run-status" class="modal-note" role="status" aria-live="polite">You can change this task between one-time and recurring schedules later. Run history is kept.</p>
         <div class="modal-actions">
           <span class="spacer"></span>
           <button id="rt-cancel" class="btn ghost">Cancel</button>
@@ -206,6 +266,93 @@
   </div>
 
   <!-- ===================== Settings modal ===================== -->
+  <div id="memory-modal" class="modal hidden">
+    <div class="modal-card memory-card">
+      <div class="modal-head"><div><h2>Long-term memory</h2><p class="manager-note">Facts are retrieved when relevant. You can review or delete them anytime.</p></div>
+        <button id="memory-close" class="icon-btn" title="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
+      </div>
+      <div class="modal-body">
+        <div class="memory-tabs" role="tablist"><button id="memory-tab-user" class="memory-tab active" role="tab" aria-selected="true">User memory</button><button id="memory-tab-bots" class="memory-tab" role="tab" aria-selected="false">Bot memories</button></div>
+        <section id="user-memory-panel" role="tabpanel">
+          <div id="memory-list" class="manager-list"></div>
+          <label class="field"><span>Add a memory</span><textarea id="memory-content" rows="3" maxlength="2000" placeholder="For example: I prefer concise answers with a short summary first."></textarea></label>
+          <div class="modal-actions"><span class="manager-note">Avoid passwords, keys, and sensitive financial details.</span><span class="spacer"></span><button id="memory-add" class="btn solid">Save memory</button></div>
+        </section>
+        <section id="bot-memory-panel" role="tabpanel" class="hidden">
+          <p class="manager-note">Each Bot has a private memory of its work history, voice, collaboration habits, and ongoing context. Memories are retrieved only for that Bot.</p>
+          <div class="bot-memory-toolbar"><label class="field"><span>Show memories for</span><select id="bot-memory-filter"></select></label><button id="bot-memory-clear" class="btn ghost danger" type="button">Clear this Bot's memories</button></div>
+          <div id="bot-memory-list" class="manager-list"></div>
+          <label class="field"><span>Bot</span><select id="bot-memory-bot"></select></label>
+          <label class="field"><span>Memory type</span><select id="bot-memory-category"><option value="work-history">Work history</option><option value="voice">Voice &amp; style</option><option value="rapport">Collaboration rapport</option><option value="context">Ongoing context</option></select></label>
+          <label class="field"><span>Memory</span><textarea id="bot-memory-content" rows="3" maxlength="1200" placeholder="A concise durable fact this Bot should remember about its work with you."></textarea></label>
+          <div class="modal-actions"><span class="manager-note">No passwords, API keys, or sensitive personal details.</span><span class="spacer"></span><button id="bot-memory-cancel" class="btn ghost hidden" type="button">Cancel edit</button><button id="bot-memory-save" class="btn solid" type="button">Save Bot memory</button></div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <div id="knowledge-modal" class="modal hidden">
+    <div class="modal-card knowledge-card">
+      <div class="modal-head"><div><h2>Central Knowledge Base</h2><p class="manager-note">Search the personal knowledge base or submit material for centralized ingestion.</p></div>
+        <button id="knowledge-close" class="icon-btn" title="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
+      </div>
+      <div class="modal-body">
+        <div class="memory-tabs" role="tablist"><button id="knowledge-tab-query" class="memory-tab active" type="button">Query knowledge</button><button id="knowledge-tab-ingest" class="memory-tab" type="button">Ingest knowledge</button></div>
+        <section id="knowledge-query-panel">
+          <label class="field"><span>Question</span><textarea id="knowledge-query" rows="4" maxlength="2000" placeholder="Ask a question across your centralized knowledge base."></textarea></label>
+          <label class="check-row"><input id="knowledge-query-model" type="checkbox" checked> <span>Allow the knowledge service to use its model to synthesize retrieved sources</span></label>
+          <div class="modal-actions"><span class="spacer"></span><button id="knowledge-query-submit" class="btn solid" type="button">Search knowledge</button></div>
+          <div id="knowledge-query-result" class="knowledge-result hidden" aria-live="polite"></div>
+        </section>
+        <section id="knowledge-ingest-panel" class="hidden">
+          <label class="field"><span>Source name</span><input id="knowledge-source-name" maxlength="500" placeholder="e.g. market-research.md"></label>
+          <input type="file" id="knowledge-file-input" multiple hidden accept=".pdf,.docx,.pptx,.xlsx,.xls,.csv,.txt,.md,.json,.html,.xml,.yml,.yaml,.log">
+          <div class="knowledge-file-actions"><button id="knowledge-attach" class="btn ghost" type="button">Add local files</button><span id="knowledge-file-status" class="manager-note"></span></div>
+          <label class="field"><span>Knowledge content</span><textarea id="knowledge-content" rows="8" maxlength="500000" placeholder="Paste knowledge material here, or add local PDF/Office/text files to extract their contents."></textarea></label>
+          <label class="field"><span>Processing instruction</span><textarea id="knowledge-instruction" rows="3" maxlength="2000" placeholder="For example: extract processes, systems, roles, KPIs and risks; match against existing topics."></textarea></label>
+          <label class="field"><span>Commit policy</span><select id="knowledge-policy"><option value="review">Review before archiving</option><option value="auto">Archive automatically</option></select></label>
+          <label class="check-row"><input id="knowledge-model-consent" type="checkbox"> <span>I am authorized to let the knowledge service process this material with its model.</span></label>
+          <div class="modal-actions"><span class="spacer"></span><button id="knowledge-ingest-submit" class="btn solid" type="button">Submit for ingestion</button></div>
+          <div id="knowledge-ingest-result" class="knowledge-result hidden" aria-live="polite"></div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <div id="material-destination-modal" class="modal hidden">
+    <div class="modal-card destination-card" role="dialog" aria-modal="true" aria-labelledby="material-destination-title">
+      <div class="modal-head"><div><h2 id="material-destination-title">这份材料要如何保存？</h2><p class="manager-note">默认不会提交到集中知识库。请由你明确决定材料去向。</p></div>
+        <button id="material-destination-close" class="icon-btn" title="Close" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
+      </div>
+      <div class="modal-body">
+        <div id="material-destination-files" class="destination-files"></div>
+        <section class="destination-option local">
+          <h3>仅保留在 Bot 本地记忆</h3>
+          <p>Bot 会阅读材料，在本地 SQLite 中保留可长期复用的摘要、结论和协作上下文；不会提交到集中知识库。</p>
+          <button id="material-keep-local" class="btn solid" type="button">保留在本地记忆</button>
+        </section>
+        <section class="destination-option knowledge">
+          <h3>提交到集中知识库</h3>
+          <p>材料会进入知识库的异步入库流程，供跨主题检索与归档。下一步仍须确认模型处理授权与归档策略。</p>
+          <button id="material-send-knowledge" class="btn ghost" type="button">前往知识入库</button>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <div id="command-approval-modal" class="modal hidden">
+    <div class="modal-card command-approval-card" role="dialog" aria-modal="true" aria-labelledby="command-approval-title">
+      <div class="modal-head"><div><h2 id="command-approval-title">允许本地命令？</h2><p class="manager-note">Bot 请求在你选定的工作目录中执行以下命令。</p></div></div>
+      <div class="modal-body">
+        <p id="command-approval-workspace" class="manager-note"></p>
+        <pre id="command-approval-command" class="command-preview"></pre>
+        <p id="command-approval-risk" class="command-risk"></p>
+        <p class="modal-note">仅在你点击“允许并执行”后才会运行。命令输出将回传给当前 Bot；你可以随时拒绝。</p>
+        <div class="modal-actions"><button id="command-approval-reject" class="btn ghost" type="button">拒绝</button><span class="spacer"></span><button id="command-approval-approve" class="btn solid" type="button">允许并执行</button></div>
+      </div>
+    </div>
+  </div>
+
   <div id="modal" class="modal hidden">
     <div class="modal-card">
       <div class="modal-head">
@@ -215,8 +362,9 @@
         </button>
       </div>
       <div class="modal-body">
+        <label class="field"><span>Interface language</span><select id="set-language"><option value="zh-CN">简体中文</option><option value="en">English</option></select></label>
         <label class="field">
-          <span>API key <em>(stored in your browser only)</em></span>
+          <span>API key <em>(kept in this browser session; not stored in SQLite)</em></span>
           <div class="key-row">
             <input id="set-key" type="password" placeholder="xai-…" autocomplete="off" spellcheck="false">
             <button id="set-key-eye" class="icon-btn" type="button" title="Show / hide">
@@ -232,6 +380,7 @@
           <span>Model</span>
           <select id="set-model"></select>
         </label>
+        <p class="modal-note">图片会以视觉输入发送给模型，用于分析物体、形状、颜色、版式与关系，不仅是 OCR。请确认所选模型和接口支持多模态/视觉输入；不支持时系统会明确提示。</p>
         <div class="modal-actions">
           <button id="btn-test" class="btn ghost">Test connection</button>
           <span id="test-result"></span>
@@ -247,9 +396,11 @@
     </div>
   </div>
 
-  <div id="toast" class="hidden"></div>
+  <div id="toast" class="hidden" role="status" aria-live="polite"></div>
 
   <script src="markdown.js"></script>
-  <script src="app.js"></script>
+  <script src="i18n.js"></script>
+  <script src="task-intent.js"></script>
+  <script src="bootstrap.js"></script>
 </body>
 </html>

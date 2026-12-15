@@ -14,30 +14,31 @@ function startFloor(session) {
     if (text) el.textContent = text;
     return el;
   }
-  function draw(canvas, width, height) {
-    canvas.width = width;
-    canvas.height = height;
+  function draw(canvas, width, height, scale=1) {
+    canvas.width = Math.floor(width * scale);
+    canvas.height = Math.floor(height * scale);
     const ctx = canvas.getContext('2d');
-    return (color,x,y,w,h) => { ctx.fillStyle = color; ctx.fillRect(x,y,w,h); };
+    return (color,x,y,w,h) => { ctx.fillStyle = color; ctx.fillRect(x*scale,y*scale,w*scale,h*scale); };
   }
   const colors = ['#bc5d68','#518798','#9a70b2','#68955e','#cf9054','#5468a3'];
   const hairs = ['#523c41','#353747','#965735','#7b4d61','#876441','#493644'];
   function sprite(canvas, index, male) {
-    const r = draw(canvas,20,24);
+    const r = draw(canvas,40,48);
     const hair = male ? '#283748' : hairs[index%6];
     const shirt = male ? '#386f98' : colors[index%6];
-    r('#424949',4,22,13,2); r('#373944',5,18,4,5); r('#373944',12,18,4,5);
-    r(shirt,5,12,11,7); r(shirt,3,13,3,4); r(shirt,15,13,3,4);
-    r('#eab095',3,17,2,2); r('#eab095',16,17,2,2);
-    r('#fff2ca',8,12,4,2); r('#efd0a6',5,4,11,8);
-    r(hair,6,1,8,2); r(hair,4,3,13,3); r(hair,4,5,2,male?3:8);
-    r(hair,15,5,2,male?3:7); r(hair,6,5,5,2); r('#453b40',7,8,1,2); r('#453b40',13,8,1,2);
-    if (male) { r(hair,12,0,3,3); r('#ceb171',6,16,2,3); }
+    r('#27363d',8,44,24,3); r('#1d2b32',11,40,7,8); r('#1d2b32',23,40,7,8);
+    r(shirt,10,24,20,15); r(shirt,6,27,6,9); r(shirt,28,27,6,9);
+    r('#eab095',6,35,5,5); r('#eab095',29,35,5,5); r('#f3cfaa',15,24,10,4);
+    r('#efd0a6',10,8,20,16); r('#e6b994',12,20,16,5);
+    r(hair,12,2,16,5); r(hair,8,6,24,7); r(hair,8,12,4,male?7:16);
+    r(hair,28,12,4,male?7:14); r(hair,12,12,7,4); r('#453b40',14,16,2,4); r('#453b40',25,16,2,4);
+    r('#fff0c5',15,20,4,2); r('#fff0c5',24,20,4,2);
+    if (male) { r(hair,24,0,7,7); r('#ceb171',12,32,4,7); r('#d6a85d',25,28,4,4); }
     else {
-      if (index%3===0) r(hair,1,5,4,7);
-      if (index%3===1) {r(hair,2,1,4,4);r(hair,15,1,4,4);}
-      if (index%3===2) r(hair,15,8,4,7);
-      r('#f5d48e',13,4,3,2);r(shirt,4,18,13,2);
+      if (index%3===0) r(hair,2,12,8,15);
+      if (index%3===1) {r(hair,4,2,8,8);r(hair,29,2,8,8);}
+      if (index%3===2) r(hair,29,16,8,15);
+      r('#f5d48e',26,7,6,4);r(shirt,8,39,24,4);r('#f9e2ae',17,27,6,4);
     }
   }
   function place(person,x,y) {
@@ -57,9 +58,11 @@ function startFloor(session) {
     const el=make('div','room'+(meeting?' meeting':''));
     Object.assign(el.style,{left:x+'px',top:y+'px',width:w+'px',height:h+'px'});
     const c=make('canvas','');
-    const r=draw(c,Math.floor(w/3),Math.floor(h/3));
+    const r=draw(c,Math.floor(w/3),Math.floor(h/3),2);
     // Daylit windows, sill, bookshelf and a potted plant.
-    for(let wx=8;wx<w/3-20;wx+=34){
+    const roomScale=2;
+    const windowStep=34;
+    for(let wx=8;wx<w/3-20;wx+=windowStep){
       r('#54717a',wx,1,18,9);r('#b5e4e4',wx+1,2,16,6);
       r('#e5fcf1',wx+8,2,2,6);r('#8f7256',wx-1,9,20,2);
     }

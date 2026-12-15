@@ -51,6 +51,7 @@ async function main() {
   assert.match(directorRequest.input[0].content, /not act as a therapist/);
   assert.match(directorRequest.input[0].content, /director status are changeable work settings/);
   assert.match(directorRequest.input[0].content, /update_my_workspace_profile/);
+  assert.match(directorRequest.input[0].content, /update_my_growth_profile/);
 
   let taskLookupCalls = 0;
   const taskRequests = [];

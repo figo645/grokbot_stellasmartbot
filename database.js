@@ -29,6 +29,7 @@ master.exec(`
     gender_presentation TEXT NOT NULL DEFAULT 'female', conversation_style TEXT NOT NULL DEFAULT 'playful',
     avatar_shape TEXT NOT NULL DEFAULT 'blob', is_director INTEGER NOT NULL DEFAULT 0,
     office_name TEXT NOT NULL DEFAULT '', office_description TEXT NOT NULL DEFAULT '',
+    personality_traits TEXT NOT NULL DEFAULT '[]', interaction_notes TEXT NOT NULL DEFAULT '', growth_summary TEXT NOT NULL DEFAULT '',
     version INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, archived_at INTEGER
   );
   CREATE TABLE IF NOT EXISTS routine_definitions (
@@ -61,6 +62,9 @@ if (!botColumns.has('avatar_shape')) master.exec("ALTER TABLE bots ADD COLUMN av
 if (!botColumns.has('is_director')) master.exec('ALTER TABLE bots ADD COLUMN is_director INTEGER NOT NULL DEFAULT 0');
 if (!botColumns.has('office_name')) master.exec("ALTER TABLE bots ADD COLUMN office_name TEXT NOT NULL DEFAULT ''");
 if (!botColumns.has('office_description')) master.exec("ALTER TABLE bots ADD COLUMN office_description TEXT NOT NULL DEFAULT ''");
+if (!botColumns.has('personality_traits')) master.exec("ALTER TABLE bots ADD COLUMN personality_traits TEXT NOT NULL DEFAULT '[]'");
+if (!botColumns.has('interaction_notes')) master.exec("ALTER TABLE bots ADD COLUMN interaction_notes TEXT NOT NULL DEFAULT ''");
+if (!botColumns.has('growth_summary')) master.exec("ALTER TABLE bots ADD COLUMN growth_summary TEXT NOT NULL DEFAULT ''");
 
 runtime.exec(`
   CREATE TABLE IF NOT EXISTS app_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -102,6 +106,12 @@ recordSchemaVersion(master, 2, 'bot-avatar-shape');
 recordSchemaVersion(master, 3, 'bot-director-pin');
 recordSchemaVersion(master, 4, 'saved-bot-teams');
 recordSchemaVersion(master, 5, 'bot-office-environment');
+recordSchemaVersion(master, 6, 'bot-growth-profile');
+
+function normalizeTraits(value) {
+  const source = Array.isArray(value) ? value : typeof value === 'string' ? value.split(/[,，、\n]/) : [];
+  return [...new Set(source.filter(item => typeof item === 'string').map(item => item.trim().slice(0, 40)).filter(Boolean))].slice(0, 12);
+}
 recordSchemaVersion(runtime, 1, 'runtime-history-and-scheduler');
 recordSchemaVersion(runtime, 2, 'per-bot-long-term-memory');
 recordSchemaVersion(runtime, 3, 'bot-presence-and-rapport-state');
@@ -110,7 +120,8 @@ const botSnapshot = bot => ({
   id: bot.id, name: bot.name, role: bot.role, color: bot.color, position: bot.position,
   genderPresentation: bot.genderPresentation, conversationStyle: bot.conversationStyle,
   avatarShape: bot.avatarShape, isDirector: !!bot.isDirector,
-  officeName: bot.officeName || '', officeDescription: bot.officeDescription || ''
+  officeName: bot.officeName || '', officeDescription: bot.officeDescription || '',
+  personalityTraits: normalizeTraits(bot.personalityTraits), interactionNotes: bot.interactionNotes || '', growthSummary: bot.growthSummary || ''
 });
 const routineSnapshot = routine => ({
   id: routine.id, name: routine.name, freq: routine.freq, botId: routine.botId, task: routine.task,
@@ -203,15 +214,15 @@ const persistMasterState = master.transaction((state, options = {}) => {
   const routineIds = new Set();
   const savedRoutines = [];
 
-  const upsertBot = master.prepare(`INSERT INTO bots(id,name,role,color,position,gender_presentation,conversation_style,avatar_shape,is_director,office_name,office_description,version,created_at,updated_at,archived_at)
-    VALUES(@id,@name,@role,@color,@position,@gender,@style,@shape,@isDirector,@officeName,@officeDescription,1,@now,@now,NULL)
+  const upsertBot = master.prepare(`INSERT INTO bots(id,name,role,color,position,gender_presentation,conversation_style,avatar_shape,is_director,office_name,office_description,personality_traits,interaction_notes,growth_summary,version,created_at,updated_at,archived_at)
+    VALUES(@id,@name,@role,@color,@position,@gender,@style,@shape,@isDirector,@officeName,@officeDescription,@personalityTraits,@interactionNotes,@growthSummary,1,@now,@now,NULL)
     ON CONFLICT(id) DO UPDATE SET name=excluded.name,role=excluded.role,color=excluded.color,position=excluded.position,
-      gender_presentation=excluded.gender_presentation,conversation_style=excluded.conversation_style,avatar_shape=excluded.avatar_shape,is_director=excluded.is_director,office_name=excluded.office_name,office_description=excluded.office_description,
+      gender_presentation=excluded.gender_presentation,conversation_style=excluded.conversation_style,avatar_shape=excluded.avatar_shape,is_director=excluded.is_director,office_name=excluded.office_name,office_description=excluded.office_description,personality_traits=excluded.personality_traits,interaction_notes=excluded.interaction_notes,growth_summary=excluded.growth_summary,
       version=CASE WHEN bots.name!=excluded.name OR bots.role!=excluded.role OR bots.color!=excluded.color OR bots.position!=excluded.position
-        OR bots.gender_presentation!=excluded.gender_presentation OR bots.conversation_style!=excluded.conversation_style OR bots.avatar_shape!=excluded.avatar_shape OR bots.is_director!=excluded.is_director OR bots.office_name!=excluded.office_name OR bots.office_description!=excluded.office_description OR bots.archived_at IS NOT NULL
+        OR bots.gender_presentation!=excluded.gender_presentation OR bots.conversation_style!=excluded.conversation_style OR bots.avatar_shape!=excluded.avatar_shape OR bots.is_director!=excluded.is_director OR bots.office_name!=excluded.office_name OR bots.office_description!=excluded.office_description OR bots.personality_traits!=excluded.personality_traits OR bots.interaction_notes!=excluded.interaction_notes OR bots.growth_summary!=excluded.growth_summary OR bots.archived_at IS NOT NULL
         THEN bots.version+1 ELSE bots.version END,
       updated_at=CASE WHEN bots.name!=excluded.name OR bots.role!=excluded.role OR bots.color!=excluded.color OR bots.position!=excluded.position
-        OR bots.gender_presentation!=excluded.gender_presentation OR bots.conversation_style!=excluded.conversation_style OR bots.avatar_shape!=excluded.avatar_shape OR bots.is_director!=excluded.is_director OR bots.office_name!=excluded.office_name OR bots.office_description!=excluded.office_description OR bots.archived_at IS NOT NULL
+        OR bots.gender_presentation!=excluded.gender_presentation OR bots.conversation_style!=excluded.conversation_style OR bots.avatar_shape!=excluded.avatar_shape OR bots.is_director!=excluded.is_director OR bots.office_name!=excluded.office_name OR bots.office_description!=excluded.office_description OR bots.personality_traits!=excluded.personality_traits OR bots.interaction_notes!=excluded.interaction_notes OR bots.growth_summary!=excluded.growth_summary OR bots.archived_at IS NOT NULL
         THEN excluded.updated_at ELSE bots.updated_at END,
       archived_at=NULL`);
   const getBot = master.prepare('SELECT * FROM bots WHERE id=?');
@@ -224,11 +235,14 @@ const persistMasterState = master.transaction((state, options = {}) => {
       avatarShape: ['blob', 'circle', 'squircle', 'square', 'diamond', 'triangle', 'capsule', 'flower', 'clover', 'hexagon', 'star', 'cross'].includes(bot.avatarShape) ? bot.avatarShape : 'blob',
       isDirector: bot.isDirector === true,
       officeName: String(bot.officeName || '').trim().slice(0, 80),
-      officeDescription: String(bot.officeDescription || '').trim().slice(0, 500)
+      officeDescription: String(bot.officeDescription || '').trim().slice(0, 500),
+      personalityTraits: normalizeTraits(bot.personalityTraits),
+      interactionNotes: String(bot.interactionNotes || '').trim().slice(0, 800),
+      growthSummary: String(bot.growthSummary || '').trim().slice(0, 1200)
     };
     const wasArchived = previous && previous.archived_at !== null;
-    const oldSnapshot = previous && botSnapshot({ ...previous, genderPresentation: previous.gender_presentation, conversationStyle: previous.conversation_style, avatarShape: previous.avatar_shape, isDirector: !!previous.is_director, officeName: previous.office_name, officeDescription: previous.office_description });
-    upsertBot.run({ ...normalized, role: normalized.role, gender: normalized.genderPresentation, style: normalized.conversationStyle, shape: normalized.avatarShape, isDirector: normalized.isDirector ? 1 : 0, now });
+    const oldSnapshot = previous && botSnapshot({ ...previous, genderPresentation: previous.gender_presentation, conversationStyle: previous.conversation_style, avatarShape: previous.avatar_shape, isDirector: !!previous.is_director, officeName: previous.office_name, officeDescription: previous.office_description, personalityTraits: JSON.parse(previous.personality_traits || '[]'), interactionNotes: previous.interaction_notes, growthSummary: previous.growth_summary });
+    upsertBot.run({ ...normalized, personalityTraits: JSON.stringify(normalized.personalityTraits), role: normalized.role, gender: normalized.genderPresentation, style: normalized.conversationStyle, shape: normalized.avatarShape, isDirector: normalized.isDirector ? 1 : 0, now });
     const current = getBot.get(bot.id);
     const snapshot = botSnapshot(normalized);
     if (!previous || wasArchived || JSON.stringify(oldSnapshot) !== JSON.stringify(snapshot)) {
@@ -240,7 +254,7 @@ const persistMasterState = master.transaction((state, options = {}) => {
   for (const previous of activeBots) {
     if (botIds.has(previous.id)) continue;
     const version = previous.version + 1;
-    const snapshot = botSnapshot({ ...previous, genderPresentation: previous.gender_presentation, conversationStyle: previous.conversation_style, avatarShape: previous.avatar_shape, isDirector: !!previous.is_director, officeName: previous.office_name, officeDescription: previous.office_description });
+    const snapshot = botSnapshot({ ...previous, genderPresentation: previous.gender_presentation, conversationStyle: previous.conversation_style, avatarShape: previous.avatar_shape, isDirector: !!previous.is_director, officeName: previous.office_name, officeDescription: previous.office_description, personalityTraits: JSON.parse(previous.personality_traits || '[]'), interactionNotes: previous.interaction_notes, growthSummary: previous.growth_summary });
     master.prepare('UPDATE bots SET archived_at=?,updated_at=?,version=? WHERE id=?').run(now, now, version, previous.id);
     saveRevision('bot', previous.id, version, 'archived', snapshot, now, changedBy);
   }
@@ -328,8 +342,8 @@ function readState() {
   const initialized = master.prepare("SELECT value FROM app_meta WHERE key='initialized'").get();
   if (!initialized) return { initialized: false, state: null };
   const presenceByBot = new Map(runtime.prepare('SELECT bot_id AS botId,mood,affinity,note,updated_at AS updatedAt FROM bot_presence').all().map(row => [row.botId, row]));
-  const bots = master.prepare('SELECT id,name,role,color,gender_presentation AS genderPresentation,conversation_style AS conversationStyle,avatar_shape AS avatarShape,is_director AS isDirector,office_name AS officeName,office_description AS officeDescription,version FROM bots WHERE archived_at IS NULL ORDER BY position').all().map(bot => ({
-    ...bot, presence: presenceByBot.get(bot.id) || { mood: 'calm', affinity: 3, note: '', updatedAt: null },
+  const bots = master.prepare('SELECT id,name,role,color,gender_presentation AS genderPresentation,conversation_style AS conversationStyle,avatar_shape AS avatarShape,is_director AS isDirector,office_name AS officeName,office_description AS officeDescription,personality_traits AS personalityTraitsJson,interaction_notes AS interactionNotes,growth_summary AS growthSummary,version FROM bots WHERE archived_at IS NULL ORDER BY position').all().map(bot => ({
+    ...bot, personalityTraits: normalizeTraits(JSON.parse(bot.personalityTraitsJson || '[]')), presence: presenceByBot.get(bot.id) || { mood: 'calm', affinity: 3, note: '', updatedAt: null },
     isDirector: !!bot.isDirector,
     messages: runtime.prepare('SELECT data FROM messages WHERE bot_id=? ORDER BY position').all(bot.id).map(row => JSON.parse(row.data))
   }));
@@ -630,16 +644,19 @@ function updateBotWorkspaceProfile(botId, changes = {}, { changedBy = 'bot-self-
   const role = typeof changes.role === 'string' ? changes.role.trim().slice(0, 2000) : old.role;
   const officeName = typeof changes.officeName === 'string' ? changes.officeName.trim().slice(0, 80) : old.office_name;
   const officeDescription = typeof changes.officeDescription === 'string' ? changes.officeDescription.trim().slice(0, 500) : old.office_description;
-  const before = botSnapshot({ ...old, genderPresentation: old.gender_presentation, conversationStyle: old.conversation_style, avatarShape: old.avatar_shape, isDirector: !!old.is_director, officeName: old.office_name, officeDescription: old.office_description });
-  const after = { ...before, role, officeName, officeDescription };
+  const personalityTraits = changes.personalityTraits !== undefined ? normalizeTraits(changes.personalityTraits) : normalizeTraits(JSON.parse(old.personality_traits || '[]'));
+  const interactionNotes = typeof changes.interactionNotes === 'string' ? changes.interactionNotes.trim().slice(0, 800) : old.interaction_notes;
+  const growthSummary = typeof changes.growthSummary === 'string' ? changes.growthSummary.trim().slice(0, 1200) : old.growth_summary;
+  const before = botSnapshot({ ...old, genderPresentation: old.gender_presentation, conversationStyle: old.conversation_style, avatarShape: old.avatar_shape, isDirector: !!old.is_director, officeName: old.office_name, officeDescription: old.office_description, personalityTraits: JSON.parse(old.personality_traits || '[]'), interactionNotes: old.interaction_notes, growthSummary: old.growth_summary });
+  const after = { ...before, role, officeName, officeDescription, personalityTraits, interactionNotes, growthSummary };
   if (JSON.stringify(before) !== JSON.stringify(after)) {
     const now = Date.now();
     const version = old.version + 1;
-    master.prepare('UPDATE bots SET role=?,office_name=?,office_description=?,version=?,updated_at=? WHERE id=?').run(role, officeName, officeDescription, version, now, botId);
+    master.prepare('UPDATE bots SET role=?,office_name=?,office_description=?,personality_traits=?,interaction_notes=?,growth_summary=?,version=?,updated_at=? WHERE id=?').run(role, officeName, officeDescription, JSON.stringify(personalityTraits), interactionNotes, growthSummary, version, now, botId);
     saveRevision('bot', botId, version, 'workspace-profile-updated', after, now, String(changedBy).slice(0, 100));
-    return { botId, role, officeName, officeDescription, version, updatedAt: now };
+    return { botId, role, officeName, officeDescription, personalityTraits, interactionNotes, growthSummary, version, updatedAt: now };
   }
-  return { botId, role, officeName, officeDescription, version: old.version, updatedAt: old.updated_at };
+  return { botId, role, officeName, officeDescription, personalityTraits, interactionNotes, growthSummary, version: old.version, updatedAt: old.updated_at };
 }
 
 const listRevisionsStmt = master.prepare(`SELECT revision_id AS revisionId,entity_type AS entityType,entity_id AS entityId,

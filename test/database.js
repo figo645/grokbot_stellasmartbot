@@ -12,7 +12,7 @@ const database = require('../database');
 assert.deepEqual(database.readState(), { initialized: false, state: null });
 database.replaceState({
   bots: [
-    { id: 'bot-one', name: 'Planner', role: 'Plans projects', color: '#123456', avatarShape: 'hexagon', isDirector: true, officeName: '12F · Strategy Studio', officeDescription: 'A quiet planning room.', messages: [{ role: 'user', content: 'Persist me', time: 1 }] },
+    { id: 'bot-one', name: 'Planner', role: 'Plans projects', color: '#123456', avatarShape: 'hexagon', isDirector: true, officeName: '12F · Strategy Studio', officeDescription: 'A quiet planning room.', personalityTraits: ['好奇', '耐心'], interactionNotes: '先听清需求。', growthSummary: '擅长把复杂任务拆解。', messages: [{ role: 'user', content: 'Persist me', time: 1 }] },
     { id: 'bot-two', name: 'Writer', role: 'Writes', color: '#654321', messages: [] }
   ],
   routines: [
@@ -30,6 +30,7 @@ assert.equal(restored.state.bots[0].conversationStyle, 'playful');
 assert.equal(restored.state.bots[0].avatarShape, 'hexagon', 'Bot avatar shape persists in master data');
 assert.equal(restored.state.bots[0].isDirector, true, 'director pin persists in master data');
 assert.equal(restored.state.bots[0].officeName, '12F · Strategy Studio', 'office identity persists in master data');
+assert.deepEqual(restored.state.bots[0].personalityTraits, ['好奇', '耐心'], 'growth traits persist in master data');
 const happyPresence = database.updateBotPresence('bot-one', { mood: 'happy', affinity: 4, note: '完成了一次有意义的协作。' });
 assert.equal(happyPresence.affinity, 4);
 assert.equal(database.readState().state.bots.find(bot => bot.id === 'bot-one').presence.mood, 'happy', 'presence is shared runtime state');
@@ -69,6 +70,9 @@ const movedOffice = database.updateBotWorkspaceProfile('bot-one', { officeName: 
 assert.equal(movedOffice.officeName, '8F · Knowledge Lab');
 assert.equal(database.readState().state.bots.find(bot => bot.id === 'bot-one').officeName, '8F · Knowledge Lab', 'a Bot workspace profile persists in shared master data');
 assert.ok(database.masterRevisions({ entityType: 'bot', entityId: 'bot-one' }).some(revision => revision.action === 'workspace-profile-updated'), 'workspace profile changes are versioned');
+const grownProfile = database.updateBotWorkspaceProfile('bot-one', { personalityTraits: ['好奇', '务实', '耐心'], interactionNotes: '先给结论，再听取用户补充。', growthSummary: '已形成材料分层归纳的稳定工作习惯。' });
+assert.deepEqual(grownProfile.personalityTraits, ['好奇', '务实', '耐心']);
+assert.equal(database.readState().state.bots.find(bot => bot.id === 'bot-one').growthSummary, '已形成材料分层归纳的稳定工作习惯。');
 
 const saved = database.saveMemory({ content: '用户偏好中文，喜欢简洁回复', tags: ['偏好'] });
 assert.ok(database.searchMemories('希望用中文回答').some(memory => memory.id === saved.id));

@@ -660,6 +660,9 @@ html[data-theme="light"] .sp-thumb { background: linear-gradient(160deg, #e7e7ee
 .bi-presence { display: flex; gap: 5px; align-items: center; margin-top: 3px; color: var(--text-3); font-size: 10px; line-height: 1.2; }
 .bi-presence b { letter-spacing: -2px; font-size: 10px; font-weight: 400; color: #ef5b83; }
 .director-name .bi-presence { display: inline-flex; margin: 0 0 0 5px; }
+.growth-profile { margin: 18px 0 4px; padding: 14px 14px 2px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface-2); }
+.growth-profile .avatar-editor-label { margin-bottom: 12px; }
+.growth-profile em { color: var(--text-3); font-style: normal; font-weight: 400; }
 
 /* onboarding card — deliberately light like the real app */
 .light-card { background: #fff; color: #141416; border: none; }

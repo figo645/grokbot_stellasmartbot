@@ -31,6 +31,7 @@ assert.equal(restored.state.bots[0].avatarShape, 'hexagon', 'Bot avatar shape pe
 assert.equal(restored.state.bots[0].isDirector, true, 'director pin persists in master data');
 assert.equal(restored.state.bots[0].officeName, '12F · Strategy Studio', 'office identity persists in master data');
 assert.deepEqual(restored.state.bots[0].personalityTraits, ['好奇', '耐心'], 'growth traits persist in master data');
+assert.equal(database.readState().state.bots.find(bot => bot.id === 'bot-two').presence.affinity, 0, 'every Bot starts with zero hearts');
 const happyPresence = database.updateBotPresence('bot-one', { mood: 'happy', affinity: 4, note: '完成了一次有意义的协作。' });
 assert.equal(happyPresence.affinity, 4);
 assert.equal(database.readState().state.bots.find(bot => bot.id === 'bot-one').presence.mood, 'happy', 'presence is shared runtime state');

@@ -398,8 +398,8 @@
 
     function presenceLine(b) {
       var p = b.presence || {}; var moods = { calm: '平静', focused: '专注', happy: '愉快', joyful: '欣喜', reluctant: '不情愿', sad: '低落', tired: '疲惫', excited: '兴奋' };
-      var hearts = '💗'.repeat(Math.max(0, Math.min(5, Number(p.affinity) || 3)));
-      return '<span class="bi-presence" title="拟人化互动状态：' + esc(moods[p.mood] || '平静') + (p.note ? ' · ' + p.note : '') + '"><span>' + esc(moods[p.mood] || '平静') + '</span><b>' + hearts + '</b></span>';
+      var affinity = Number.isFinite(Number(p.affinity)) ? Math.max(0, Math.min(9999, Number(p.affinity))) : 0;
+      return '<span class="bi-presence" title="拟人化互动状态：' + esc(moods[p.mood] || '平静') + (p.note ? ' · ' + p.note : '') + '"><span>' + esc(moods[p.mood] || '平静') + '</span><b>💗 ' + affinity + '</b></span>';
     }
     $('#director-spotlight').innerHTML = directors.length ? '<div class="director-grid' + (directors.length > 1 ? ' multiple' : '') + '">' + directors.map(function (b) {
       return '<div class="director-card' + (b.id === activeId ? ' active' : '') + '" data-id="' + esc(b.id) + '">' +

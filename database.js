@@ -93,7 +93,7 @@ runtime.exec(`
   );
   CREATE INDEX IF NOT EXISTS bot_memories_bot_updated_idx ON bot_memories(bot_id,updated_at DESC);
   CREATE TABLE IF NOT EXISTS bot_presence (
-    bot_id TEXT PRIMARY KEY, mood TEXT NOT NULL DEFAULT 'calm', affinity INTEGER NOT NULL DEFAULT 3,
+    bot_id TEXT PRIMARY KEY, mood TEXT NOT NULL DEFAULT 'calm', affinity INTEGER NOT NULL DEFAULT 0,
     note TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL
   );
   CREATE TABLE IF NOT EXISTS bot_tasks (
@@ -105,7 +105,7 @@ runtime.exec(`
 `);
 
 function recordSchemaVersion(db, version, name) {
-  db.prepare('INSERT OR IGNORE INTO schema_migrations(version,name,applied_at) VALUES(?,?,?)').run(version, name, Date.now());
+  return db.prepare('INSERT OR IGNORE INTO schema_migrations(version,name,applied_at) VALUES(?,?,?)').run(version, name, Date.now()).changes > 0;
 }
 recordSchemaVersion(master, 1, 'master-data-and-revisions');
 recordSchemaVersion(master, 2, 'bot-avatar-shape');
@@ -122,6 +122,9 @@ recordSchemaVersion(runtime, 1, 'runtime-history-and-scheduler');
 recordSchemaVersion(runtime, 2, 'per-bot-long-term-memory');
 recordSchemaVersion(runtime, 3, 'bot-presence-and-rapport-state');
 recordSchemaVersion(runtime, 4, 'bot-to-bot-work-items');
+if (recordSchemaVersion(runtime, 5, 'bot-heart-count-starts-at-zero')) {
+  runtime.prepare('UPDATE bot_presence SET affinity=0').run();
+}
 
 const botSnapshot = bot => ({
   id: bot.id, name: bot.name, role: bot.role, color: bot.color, position: bot.position,
@@ -350,7 +353,7 @@ function readState() {
   if (!initialized) return { initialized: false, state: null };
   const presenceByBot = new Map(runtime.prepare('SELECT bot_id AS botId,mood,affinity,note,updated_at AS updatedAt FROM bot_presence').all().map(row => [row.botId, row]));
   const bots = master.prepare('SELECT id,name,role,color,gender_presentation AS genderPresentation,conversation_style AS conversationStyle,avatar_shape AS avatarShape,is_director AS isDirector,office_name AS officeName,office_description AS officeDescription,personality_traits AS personalityTraitsJson,interaction_notes AS interactionNotes,growth_summary AS growthSummary,version FROM bots WHERE archived_at IS NULL ORDER BY position').all().map(bot => ({
-    ...bot, personalityTraits: normalizeTraits(JSON.parse(bot.personalityTraitsJson || '[]')), presence: presenceByBot.get(bot.id) || { mood: 'calm', affinity: 3, note: '', updatedAt: null },
+    ...bot, personalityTraits: normalizeTraits(JSON.parse(bot.personalityTraitsJson || '[]')), presence: presenceByBot.get(bot.id) || { mood: 'calm', affinity: 0, note: '', updatedAt: null },
     isDirector: !!bot.isDirector,
     messages: runtime.prepare('SELECT data FROM messages WHERE bot_id=? ORDER BY position').all(bot.id).map(row => JSON.parse(row.data))
   }));
@@ -631,9 +634,9 @@ const PRESENCE_MOODS = new Set(['calm', 'focused', 'happy', 'joyful', 'reluctant
 function updateBotPresence(botId, changes = {}) {
   const exists = master.prepare('SELECT 1 FROM bots WHERE id=? AND archived_at IS NULL').get(botId);
   if (!exists) throw new Error('Bot not found');
-  const old = runtime.prepare('SELECT mood,affinity,note,updated_at AS updatedAt FROM bot_presence WHERE bot_id=?').get(botId) || { mood: 'calm', affinity: 3, note: '', updatedAt: null };
+  const old = runtime.prepare('SELECT mood,affinity,note,updated_at AS updatedAt FROM bot_presence WHERE bot_id=?').get(botId) || { mood: 'calm', affinity: 0, note: '', updatedAt: null };
   const mood = PRESENCE_MOODS.has(changes.mood) ? changes.mood : old.mood;
-  const affinity = Number.isInteger(changes.affinity) ? Math.max(0, Math.min(5, changes.affinity)) : old.affinity;
+  const affinity = Number.isInteger(changes.affinity) ? Math.max(0, Math.min(9999, changes.affinity)) : old.affinity;
   const note = typeof changes.note === 'string' ? changes.note.trim().slice(0, 240) : old.note;
   const updatedAt = Date.now();
   runtime.prepare(`INSERT INTO bot_presence(bot_id,mood,affinity,note,updated_at) VALUES(?,?,?,?,?)

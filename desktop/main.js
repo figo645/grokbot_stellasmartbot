@@ -13,13 +13,27 @@ let serverProcess;
 let workspaceRoot = '';
 let port = 0;
 let serverError = '';
+let serverUrl = '';
+let serverMode = 'embedded';
 const settingsFile = () => path.join(app.getPath('userData'), 'workspace.json');
 
 function loadWorkspace() {
-  try { workspaceRoot = normalizeRoot(JSON.parse(fs.readFileSync(settingsFile(), 'utf8')).root); } catch { workspaceRoot = ''; }
+  try {
+    const settings = JSON.parse(fs.readFileSync(settingsFile(), 'utf8'));
+    workspaceRoot = normalizeRoot(settings.root);
+    sharedServerUrl = normalizeServerUrl(settings.sharedServerUrl || process.env.GROKBOT_SHARED_URL || 'http://127.0.0.1:3060');
+  } catch { workspaceRoot = ''; sharedServerUrl = normalizeServerUrl(process.env.GROKBOT_SHARED_URL || 'http://127.0.0.1:3060'); }
+}
+let sharedServerUrl = '';
+function normalizeServerUrl(value) {
+  try {
+    const url = new URL(String(value || ''));
+    if (!/^https?:$/.test(url.protocol)) return '';
+    return url.origin;
+  } catch { return ''; }
 }
 function saveWorkspace(root) {
-  fs.writeFileSync(settingsFile(), JSON.stringify({ root }), { mode: 0o600 });
+  fs.writeFileSync(settingsFile(), JSON.stringify({ root, sharedServerUrl }), { mode: 0o600 });
   workspaceRoot = root;
 }
 function stopServer() {
@@ -49,6 +63,13 @@ async function waitForServer() {
   }
   throw new Error('内嵌服务在 10 秒内没有启动。');
 }
+async function sharedServerIsAvailable() {
+  if (!sharedServerUrl) return false;
+  try {
+    const response = await fetch(sharedServerUrl + '/api/health', { signal: AbortSignal.timeout(1200) });
+    return response.ok;
+  } catch { return false; }
+}
 async function startServer() {
   stopServer();
   serverError = '';
@@ -70,6 +91,17 @@ async function startServer() {
   child.on('error', error => { if (serverProcess === child) serverError = error.message; });
   child.on('exit', code => { if (serverProcess === child) { serverError = serverError || '内嵌服务退出（代码 ' + code + '）。详情见 ' + logFile; serverProcess = null; } });
   await waitForServer();
+  serverUrl = 'http://127.0.0.1:' + port;
+  serverMode = 'embedded';
+}
+async function connectOrStartServer() {
+  stopServer();
+  if (await sharedServerIsAvailable()) {
+    serverUrl = sharedServerUrl;
+    serverMode = 'shared';
+    return;
+  }
+  await startServer();
 }
 function createWindow() {
   windowRef = new BrowserWindow({
@@ -77,7 +109,7 @@ function createWindow() {
     title: 'GrokBot Desktop',
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true }
   });
-  windowRef.loadURL('http://127.0.0.1:' + port).catch(showStartupFailure);
+  windowRef.loadURL(serverUrl).catch(showStartupFailure);
 }
 function showStartupFailure(error) {
   const logFile = path.join(app.getPath('userData'), 'desktop-server.log');
@@ -95,13 +127,13 @@ async function chooseWorkspace() {
 
 app.whenReady().then(async () => {
   loadWorkspace();
-  try { await startServer(); createWindow(); }
+  try { await connectOrStartServer(); createWindow(); }
   catch (error) { createWindow(); showStartupFailure(error); }
-  ipcMain.handle('workspace:status', () => ({ desktop: true, root: workspaceRoot || null }));
+  ipcMain.handle('workspace:status', () => ({ desktop: true, root: workspaceRoot || null, serverMode, serverUrl, sharedServerUrl }));
   ipcMain.handle('workspace:choose', async () => {
     const result = await chooseWorkspace();
     if (!result.canceled) {
-      try { await startServer(); windowRef?.loadURL('http://127.0.0.1:' + port); }
+      try { await connectOrStartServer(); windowRef?.loadURL(serverUrl); }
       catch (error) { showStartupFailure(error); }
     }
     return result;

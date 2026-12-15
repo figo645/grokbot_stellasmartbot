@@ -238,6 +238,7 @@
   var pendingUploads = 0;
   var desktopWorkspace = window.desktopWorkspace || null;
   var desktopWorkspaceRoot = '';
+  var desktopServerMode = '';
   var pendingCommandApproval = null;
   var serverHasKey = false;
   var stickBottom = true;
@@ -259,13 +260,18 @@
   function updateWorkspaceUi() {
     if (!desktopWorkspace) return;
     document.body.classList.add('desktop-client');
-    var name = desktopWorkspaceRoot ? desktopWorkspaceRoot.split(/[\\/]/).filter(Boolean).pop() : (UI_ZH ? '请选择文件夹' : 'Choose folder');
+    var folder = desktopWorkspaceRoot ? desktopWorkspaceRoot.split(/[\\/]/).filter(Boolean).pop() : (UI_ZH ? '请选择文件夹' : 'Choose folder');
+    var name = desktopServerMode === 'shared'
+      ? (UI_ZH ? '共享服务 · ' : 'Shared service · ') + folder
+      : desktopServerMode === 'embedded'
+        ? (UI_ZH ? '本机独立服务 · ' : 'Local service · ') + folder
+        : folder;
     $('#workspace-name').textContent = name;
     $('#btn-workspace').title = desktopWorkspaceRoot || (UI_ZH ? '选择工作目录' : 'Choose working directory');
   }
   function refreshDesktopWorkspace() {
     if (!desktopWorkspace) return Promise.resolve();
-    return desktopWorkspace.getStatus().then(function (status) { desktopWorkspaceRoot = status.root || ''; updateWorkspaceUi(); })
+    return desktopWorkspace.getStatus().then(function (status) { desktopWorkspaceRoot = status.root || ''; desktopServerMode = status.serverMode || ''; updateWorkspaceUi(); })
       .catch(function () { desktopWorkspaceRoot = ''; updateWorkspaceUi(); });
   }
   function esc(s) {

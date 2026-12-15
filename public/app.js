@@ -1564,6 +1564,7 @@
     }
     function finalize(aborted) {
       streaming = false;
+      if (floorMeeting && floorMeeting.host === bot.id && (aborted || assistant.error)) floorMeeting = null;
       controller = null;
       if (aborted) meetingInProgress = false;
       if (aborted && !assistant.content) {
@@ -1709,6 +1710,15 @@
           }
           if (ev.meeting) {
             var meeting = ev.meeting;
+            if (meeting.status === 'started') {
+              floorMeeting = { host:bot.id, seats:[bot.id].concat((meeting.participants || []).map(function (p) { return p.id; })),
+                topic:meeting.topic, turns:[], status:'started' };
+            }
+            if (floorMeeting) {
+              floorMeeting.status = meeting.status;
+              if (meeting.status === 'contribution') floorMeeting.turns.push({ id:meeting.botId, text:meeting.reply });
+              if (meeting.status === 'finished') floorMeeting.ended = Date.now();
+            }
             if (meeting.status === 'started') meetingInProgress = true;
             var zhMeeting = threadLang(bot) === 'zh';
             var meetingRecord;
@@ -2168,4 +2178,49 @@
       }).catch(function () {}).finally(function () { routineSyncBusy = false; });
   }
   setInterval(syncRoutineUpdates, 15000);
+  // The floor is a second view of this live session, including in-flight turns.
+  var floorMeeting = null;
+  window.pixelSession = {
+    snapshot: function () {
+      var thread = activeBot();
+      return { roster: scopedBots().map(function (b) {
+        return { id:b.id, name:b.name, role:b.role, color:b.color, director:b.isDirector,
+          office:b.officeName, sign:b.officeDescription };
+      }), active:activeId, busy:streaming, meeting:floorMeeting,
+      messages: (thread ? thread.messages : []).slice(-40).map(function (m) {
+        return { speaker:m.role === 'user' ? '@player' : m.by || activeId,
+          text:m.error || userText(m.content), role:m.role, time:m.time };
+      }) };
+    },
+    select: function (id) {
+      if (streaming && id !== activeId) return false;
+      if (!scopedBots().some(function (b) { return b.id === id; })) return false;
+      if (activeId !== id) openBot(id);
+      return true;
+    },
+    send: function (id, text) {
+      if (!text.trim() || !this.select(id)) return '当前对话正在进行';
+      if (streaming && !meetingInProgress) return '正在等待回复';
+      if (attachments.length || pendingUploads || input.value.trim()) return '请先到 Home 处理输入框中的草稿或附件';
+      input.value = text;
+      if (streaming) { $('#btn-send').click(); input.value = ''; }
+      else onSendClicked();
+      if (input.value === text) { input.value = ''; updateSendState(); return '请先在 Home 完成发送设置'; }
+      return '';
+    }
+  };
+  function switchMode() {
+    var pixel = location.hash === '#pixel';
+    var frame = $('#pixel-view');
+    if (pixel && !frame.hasAttribute('src')) frame.src = '/pixel.html';
+    frame.hidden = !pixel;
+    $('#app').hidden = pixel;
+    document.querySelectorAll('.mode-nav a').forEach(function (a) {
+      if (a.hash === (pixel ? '#pixel' : '#home')) a.setAttribute('aria-current','page');
+      else a.removeAttribute('aria-current');
+    });
+    if (pixel) frame.focus();
+  }
+  window.addEventListener('hashchange', switchMode);
+  switchMode();
 })();

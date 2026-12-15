@@ -181,7 +181,12 @@ svg { display: block; }
 /* ==========================================================================
    App layout — three columns
    ========================================================================== */
-#app { display: flex; height: 100dvh; overflow: hidden; }
+.mode-nav { height:40px; display:flex; align-items:center; gap:6px; padding:0 16px; background:var(--bg); border-bottom:1px solid var(--border); }
+.mode-nav a { color:var(--text-2); padding:5px 12px; border-radius:8px; text-decoration:none; font-size:13px; }
+.mode-nav a[aria-current] { background:var(--bg2); color:var(--text); font-weight:700; }
+#pixel-view { width:100%; height:calc(100dvh - 40px); border:0; display:block; }
+#pixel-view[hidden], #app[hidden] { display:none; }
+#app { display: flex; height: calc(100dvh - 40px); overflow: hidden; }
 
 /* ------------------------- Sidebar ------------------------- */
 #sidebar {

@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Pixel 模式 · GrokBot</title><link rel="stylesheet" href="pixel.css"></head>
+<body>
+  <header><span class="floor-tag">1F</span><h1>像素办公楼</h1><span id="count"></span></header>
+  <main>
+    <section class="map-panel" aria-label="楼层地图">
+      <div id="viewport" tabindex="0" aria-label="方向键或 WASD 移动，回车与附近的机器人聊天"><div id="floor"></div></div>
+      <footer>方向键 / WASD 移动　·　点击人物前往交谈　·　点击门牌查看介绍</footer>
+    </section>
+    <aside><small id="room">办公室门牌</small><h2 id="name">选择一位同事</h2><p id="sign">点击楼层中的人物，你会走到她身边。</p>
+      <div id="log" role="log" aria-label="当前对话"></div>
+      <form><label for="message" id="recipient">对话</label><textarea id="message" rows="2" placeholder="输入消息…" disabled></textarea><button id="send" disabled>发送 ↵</button><output id="notice"></output></form>
+    </aside>
+  </main><script src="pixel.js"></script>
+</body></html>

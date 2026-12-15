@@ -34,6 +34,7 @@ assert.deepEqual(restored.state.bots[0].personalityTraits, ['好奇', '耐心'],
 assert.equal(database.readState().state.bots.find(bot => bot.id === 'bot-two').presence.affinity, 0, 'every Bot starts with zero hearts');
 const happyPresence = database.updateBotPresence('bot-one', { mood: 'happy', affinity: 4, note: '完成了一次有意义的协作。' });
 assert.equal(happyPresence.affinity, 4);
+assert.equal(database.updateBotPresence('bot-one', { affinity: 150 }).affinity, 100, 'heart count is capped at 100');
 assert.equal(database.readState().state.bots.find(bot => bot.id === 'bot-one').presence.mood, 'happy', 'presence is shared runtime state');
 assert.equal(restored.state.routines[0].botId, 'bot-one');
 assert.equal(restored.state.routines[1].enabled, true);

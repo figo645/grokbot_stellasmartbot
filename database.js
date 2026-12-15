@@ -636,7 +636,7 @@ function updateBotPresence(botId, changes = {}) {
   if (!exists) throw new Error('Bot not found');
   const old = runtime.prepare('SELECT mood,affinity,note,updated_at AS updatedAt FROM bot_presence WHERE bot_id=?').get(botId) || { mood: 'calm', affinity: 0, note: '', updatedAt: null };
   const mood = PRESENCE_MOODS.has(changes.mood) ? changes.mood : old.mood;
-  const affinity = Number.isInteger(changes.affinity) ? Math.max(0, Math.min(9999, changes.affinity)) : old.affinity;
+  const affinity = Number.isInteger(changes.affinity) ? Math.max(0, Math.min(100, changes.affinity)) : old.affinity;
   const note = typeof changes.note === 'string' ? changes.note.trim().slice(0, 240) : old.note;
   const updatedAt = Date.now();
   runtime.prepare(`INSERT INTO bot_presence(bot_id,mood,affinity,note,updated_at) VALUES(?,?,?,?,?)

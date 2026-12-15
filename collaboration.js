@@ -54,7 +54,7 @@ function validateTeam(team, activeId) {
   return team.map(bot => {
     if (!bot || typeof bot.id !== 'string' || typeof bot.name !== 'string' || ids.has(bot.id)) throw new Error('Invalid or duplicate Bot');
     ids.add(bot.id);
-    return { id: bot.id.slice(0, 100), name: bot.name.slice(0, 100), role: String(bot.role || '').slice(0, 2000), genderPresentation: ['female', 'neutral', 'male'].includes(bot.genderPresentation) ? bot.genderPresentation : 'female', conversationStyle: ['playful', 'warm', 'professional'].includes(bot.conversationStyle) ? bot.conversationStyle : 'playful', isDirector: bot.isDirector === true, officeName: String(bot.officeName || '').slice(0, 80), officeDescription: String(bot.officeDescription || '').slice(0, 500), personalityTraits: Array.isArray(bot.personalityTraits) ? bot.personalityTraits.slice(0, 12) : [], interactionNotes: String(bot.interactionNotes || '').slice(0, 800), growthSummary: String(bot.growthSummary || '').slice(0, 1200), presence: { affinity: Math.max(0, Math.min(9999, Number.isFinite(Number(bot.presence?.affinity)) ? Number(bot.presence.affinity) : 0)) } };
+    return { id: bot.id.slice(0, 100), name: bot.name.slice(0, 100), role: String(bot.role || '').slice(0, 2000), genderPresentation: ['female', 'neutral', 'male'].includes(bot.genderPresentation) ? bot.genderPresentation : 'female', conversationStyle: ['playful', 'warm', 'professional'].includes(bot.conversationStyle) ? bot.conversationStyle : 'playful', isDirector: bot.isDirector === true, officeName: String(bot.officeName || '').slice(0, 80), officeDescription: String(bot.officeDescription || '').slice(0, 500), personalityTraits: Array.isArray(bot.personalityTraits) ? bot.personalityTraits.slice(0, 12) : [], interactionNotes: String(bot.interactionNotes || '').slice(0, 800), growthSummary: String(bot.growthSummary || '').slice(0, 1200), presence: { affinity: Math.max(0, Math.min(100, Number.isFinite(Number(bot.presence?.affinity)) ? Number(bot.presence.affinity) : 0)) } };
   });
 }
 
@@ -289,7 +289,7 @@ async function collaborate({ team, activeId, messages, model, base, key, mode, s
           }
         } else if (tool.name === 'update_my_presence') {
           const current = activeBot.presence || { affinity: 0 };
-          const affinity = Math.max(0, Math.min(9999, (Number.isFinite(Number(current.affinity)) ? Number(current.affinity) : 0) + (Number(args.affinity_delta) || 0)));
+          const affinity = Math.max(0, Math.min(100, (Number.isFinite(Number(current.affinity)) ? Number(current.affinity) : 0) + (Number(args.affinity_delta) || 0)));
           const presence = updateBotPresence(activeId, { mood: args.mood, affinity, note: typeof args.note === 'string' ? args.note : '' });
           output = { updated: true, presence };
           emit({ presence: { status: 'updated', presence } });

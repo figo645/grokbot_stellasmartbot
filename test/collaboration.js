@@ -28,9 +28,10 @@ async function main() {
   });
   assert.equal(requests.length, 3, 'main Bot → teammate → main Bot');
   assert.equal(requests[0].tools[0].type, 'web_search');
-  assert.equal(requests[0].tools[1].name, 'list_bots');
-  assert.equal(requests[0].tools[2].name, 'list_my_tasks');
-  assert.equal(requests[0].tools[3].name, 'contact_bot');
+  assert.ok(requests[0].tools.some(tool => tool.name === 'list_bots'));
+  assert.ok(requests[0].tools.some(tool => tool.name === 'list_my_tasks'));
+  assert.ok(requests[0].tools.some(tool => tool.name === 'contact_bot'));
+  assert.ok(requests[0].tools.some(tool => tool.name === 'assign_task_to_bot'));
   assert.ok(requests[0].input[0].content.includes('早间简报'));
   assert.ok(requests[1].input[0].content.includes('Account Manager'));
   assert.equal(requests[2].input.at(-1).type, 'function_call_output');

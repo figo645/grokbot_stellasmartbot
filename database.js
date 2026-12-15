@@ -96,6 +96,12 @@ runtime.exec(`
     bot_id TEXT PRIMARY KEY, mood TEXT NOT NULL DEFAULT 'calm', affinity INTEGER NOT NULL DEFAULT 3,
     note TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS bot_tasks (
+    id TEXT PRIMARY KEY, assigned_bot_id TEXT NOT NULL, assigned_by_bot_id TEXT NOT NULL,
+    title TEXT NOT NULL, instructions TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+    result TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, completed_at INTEGER
+  );
+  CREATE INDEX IF NOT EXISTS bot_tasks_assignee_idx ON bot_tasks(assigned_bot_id,status,updated_at DESC);
 `);
 
 function recordSchemaVersion(db, version, name) {
@@ -115,6 +121,7 @@ function normalizeTraits(value) {
 recordSchemaVersion(runtime, 1, 'runtime-history-and-scheduler');
 recordSchemaVersion(runtime, 2, 'per-bot-long-term-memory');
 recordSchemaVersion(runtime, 3, 'bot-presence-and-rapport-state');
+recordSchemaVersion(runtime, 4, 'bot-to-bot-work-items');
 
 const botSnapshot = bot => ({
   id: bot.id, name: bot.name, role: bot.role, color: bot.color, position: bot.position,
@@ -659,6 +666,33 @@ function updateBotWorkspaceProfile(botId, changes = {}, { changedBy = 'bot-self-
   return { botId, role, officeName, officeDescription, personalityTraits, interactionNotes, growthSummary, version: old.version, updatedAt: old.updated_at };
 }
 
+function listBotTasks(botId) {
+  return runtime.prepare(`SELECT id,assigned_bot_id AS assignedBotId,assigned_by_bot_id AS assignedByBotId,title,instructions,status,result,
+    created_at AS createdAt,updated_at AS updatedAt,completed_at AS completedAt FROM bot_tasks WHERE assigned_bot_id=? ORDER BY status='pending' DESC,updated_at DESC`).all(botId);
+}
+function createBotTask(input) {
+  const assignedBotId = String(input?.assignedBotId || '');
+  const assignedByBotId = String(input?.assignedByBotId || '');
+  if (!master.prepare('SELECT 1 FROM bots WHERE id=? AND archived_at IS NULL').get(assignedBotId) || !master.prepare('SELECT 1 FROM bots WHERE id=? AND archived_at IS NULL').get(assignedByBotId)) throw new Error('Task Bot not found');
+  if (assignedBotId === assignedByBotId) throw new Error('A Bot cannot assign a task to itself');
+  const title = typeof input.title === 'string' ? input.title.trim().slice(0, 160) : '';
+  const instructions = typeof input.instructions === 'string' ? input.instructions.trim().slice(0, 4000) : '';
+  if (!title || !instructions) throw new Error('Task title and instructions are required');
+  const now = Date.now(); const id = 'task_' + now.toString(36) + Math.random().toString(36).slice(2, 8);
+  runtime.prepare("INSERT INTO bot_tasks(id,assigned_bot_id,assigned_by_bot_id,title,instructions,status,result,created_at,updated_at,completed_at) VALUES(?,?,?,?,?,'pending',NULL,?,?,NULL)")
+    .run(id, assignedBotId, assignedByBotId, title, instructions, now, now);
+  return listBotTasks(assignedBotId).find(task => task.id === id);
+}
+function updateBotTask(taskId, botId, changes = {}) {
+  const task = runtime.prepare('SELECT * FROM bot_tasks WHERE id=? AND assigned_bot_id=?').get(taskId, botId);
+  if (!task) throw new Error('Assigned task not found');
+  const status = ['pending', 'in_progress', 'completed'].includes(changes.status) ? changes.status : task.status;
+  const result = typeof changes.result === 'string' ? changes.result.trim().slice(0, 4000) : task.result;
+  const now = Date.now();
+  runtime.prepare('UPDATE bot_tasks SET status=?,result=?,updated_at=?,completed_at=? WHERE id=?').run(status, result || null, now, status === 'completed' ? now : null, taskId);
+  return listBotTasks(botId).find(item => item.id === taskId);
+}
+
 const listRevisionsStmt = master.prepare(`SELECT revision_id AS revisionId,entity_type AS entityType,entity_id AS entityId,
   version,action,snapshot_json AS snapshot,changed_at AS changedAt,changed_by AS changedBy
   FROM master_revisions WHERE (? IS NULL OR entity_type=?) AND (? IS NULL OR entity_id=?) ORDER BY revision_id DESC LIMIT ?`);
@@ -690,6 +724,10 @@ module.exports = {
   clearBotMemories: botId => runtime.prepare('DELETE FROM bot_memories WHERE bot_id=?').run(botId).changes,
   updateBotPresence,
   updateBotWorkspaceProfile,
+  listBotTasks,
+  createBotTask,
+  updateBotTask,
+  workItemsForBot: id => [...taskListStmt.all(id).map(task => ({ ...task, enabled: !!task.enabled, kind: 'scheduled' })), ...listBotTasks(id).map(task => ({ ...task, kind: 'delegated' }))],
   dueRoutines: now => dueRoutinesStmt.all(now),
   unscheduledRoutines: () => unscheduledRoutinesStmt.all(),
   routineById: id => routineById.get(id),

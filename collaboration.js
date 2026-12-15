@@ -4,6 +4,8 @@ const definitions = [
   { name: 'list_bots', description: 'List available internal Bot teammates and their roles.', parameters: { type: 'object', properties: {}, additionalProperties: false } },
   { name: 'list_my_tasks', description: 'List every scheduled routine/task assigned to you, including paused tasks, task instructions, next run time and last execution status. Use whenever the user asks what tasks you own, what is scheduled, or when your next task runs.', parameters: { type: 'object', properties: {}, additionalProperties: false } },
   { name: 'contact_bot', description: 'Send a task or question to an internal teammate and receive their actual model reply.', parameters: { type: 'object', properties: { bot_id: { type: 'string' }, message: { type: 'string' } }, required: ['bot_id', 'message'], additionalProperties: false } },
+  { name: 'assign_task_to_bot', description: 'Create a persistent internal work item for a teammate. Use before contacting a teammate with a concrete deliverable, such as asking them to choose and save an office. Do not use for casual questions or discussion.', parameters: { type: 'object', properties: { bot_id: { type: 'string' }, title: { type: 'string' }, instructions: { type: 'string' } }, required: ['bot_id', 'title', 'instructions'], additionalProperties: false } },
+  { name: 'update_my_task', description: 'Update the status of a persistent internal task assigned to you. Use in_progress when starting and completed only after producing the requested result.', parameters: { type: 'object', properties: { task_id: { type: 'string' }, status: { type: 'string', enum: ['pending', 'in_progress', 'completed'] }, result: { type: 'string' } }, required: ['task_id', 'status'], additionalProperties: false } },
   { name: 'start_meeting', description: 'Start a two-round team meeting only after the user has given an opinion in response to being asked, has already stated a concrete opinion in their meeting request, or has explicitly authorized Bots to discuss on their own. A meeting request alone is not authorization for a Bot-only discussion; ask the user for their view first.', parameters: { type: 'object', properties: { topic: { type: 'string', description: 'Meeting question and desired outcome' }, bot_ids: { type: 'array', items: { type: 'string' }, description: 'Teammates to invite, excluding yourself. Omit to invite up to four available teammates.' } }, required: ['topic'], additionalProperties: false } },
   { name: 'save_memory', description: 'Save a concise long-term user preference or fact only when the user explicitly asks you to remember or save it. Never save secrets or highly sensitive information.', parameters: { type: 'object', properties: { content: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } } }, required: ['content'], additionalProperties: false } },
   { name: 'forget_memory', description: 'Delete a saved memory by ID when the user asks you to forget or remove it. Use only IDs from the supplied memory context.', parameters: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false } },
@@ -73,7 +75,7 @@ function isTeamMeetingRequest(text) {
   return /(?:(?:召集|组织|召开|开个|开一场|安排).{0,16}(?:会|讨论|会议)|(?:团队|全体|大家|所有bot|所有机器人|bot们|机器人们).{0,12}(?:一起|开会|讨论|商量)|(?:team meeting|convene the team|gather the team|team.{0,12}discuss|everyone.{0,12}discuss))/i.test(String(text || ''));
 }
 
-async function collaborate({ team, activeId, messages, model, base, key, mode, signal, emit, memories = () => [], botMemories = () => [], tasksForBot = () => [], saveMemory = () => null, saveBotMemory = () => null, updateBotPresence = () => null, updateBotWorkspaceProfile = () => null, forgetMemory = () => false, fetchImpl = fetch, callTimeoutMs = 120000, webSearch = true, workspace = null }) {
+async function collaborate({ team, activeId, messages, model, base, key, mode, signal, emit, memories = () => [], botMemories = () => [], tasksForBot = () => [], createBotTask = () => null, updateBotTask = () => null, saveMemory = () => null, saveBotMemory = () => null, updateBotPresence = () => null, updateBotWorkspaceProfile = () => null, forgetMemory = () => false, fetchImpl = fetch, callTimeoutMs = 120000, webSearch = true, workspace = null }) {
   const roster = validateTeam(team, activeId);
   if (!roster.some(b => b.id === activeId)) throw new Error('Active Bot not found');
   const responses = mode === 'responses';
@@ -131,7 +133,7 @@ async function collaborate({ team, activeId, messages, model, base, key, mode, s
   const matchedBotMemories = botMemories(activeId, lastUserText);
   const botMemoryContext = matchedBotMemories.length ? '\nYour own long-term Bot memory (retrieved from your work history and relationship with this user; use only when relevant): ' + JSON.stringify(matchedBotMemories.map(m => ({ category: m.category, content: m.content }))) : '';
   const myTasks = tasksForBot(activeId);
-  const taskContext = '\nYour assigned scheduled tasks (source of truth; includes paused routines): ' + JSON.stringify(myTasks);
+  const taskContext = '\nYour assigned work items (source of truth; scheduled routines and delegated tasks): ' + JSON.stringify(myTasks) + '\nDelegation rule: when you give a teammate a concrete deliverable, call assign_task_to_bot before contact_bot so it becomes a persistent work item. Use update_my_task only for a task assigned to you; complete it only after the result is actually produced.';
   const meetingGuidance = ' Meeting protocol: never treat the mere request to convene a meeting as permission for Bots to discuss without the user. Start a meeting only if the user explicitly authorized Bot-only discussion, or the user has already supplied a concrete opinion for this topic (including a reply to your prior question asking their view). If neither condition is met, ask for the user\'s opinion and do not start a meeting yet. Conditional or hypothetical mentions of permission are not authorization. In user-participation mode, after one round of Bot contributions, summarize the open points, ask the user what they think, and stop; do not issue a final decision. On each subsequent user reply, continue with one fresh round that directly addresses the user\'s latest input and previous Bot messages, then pause for the user again. When proceeding with the user\'s opinion, include it in each Bot\'s meeting context as the user\'s opening view.';
   const activeBot = roster.find(bot => bot.id === activeId);
   const directorCompanionGuidance = activeBot && activeBot.isDirector
@@ -169,6 +171,17 @@ async function collaborate({ team, activeId, messages, model, base, key, mode, s
         }
         if (tool.name === 'list_bots') output = roster.map(({ id, name, role, officeName, officeDescription }) => ({ id, name, role, officeName, officeDescription }));
         else if (tool.name === 'list_my_tasks') output = tasksForBot(activeId);
+        else if (tool.name === 'assign_task_to_bot') {
+          const target = roster.find(bot => bot.id === args.bot_id && bot.id !== activeId);
+          if (!target) throw new Error('Unknown teammate or self-assignment');
+          const task = createBotTask({ assignedBotId: target.id, assignedByBotId: activeId, title: args.title, instructions: args.instructions });
+          output = { created: true, task };
+          emit({ delegatedTask: { status: 'created', task, assigner: activeBot.name, assignee: target.name } });
+        } else if (tool.name === 'update_my_task') {
+          const task = updateBotTask(args.task_id, activeId, { status: args.status, result: args.result });
+          output = { updated: true, task };
+          emit({ delegatedTask: { status: 'updated', task, assignee: activeBot.name } });
+        }
         else if (tool.name === 'list_workspace_files') {
           if (!workspace) throw new Error('未选择本地工作目录。');
           output = workspace.list(typeof args.path === 'string' ? args.path : '');

@@ -279,6 +279,10 @@ app.put('/api/bots/:id/presence', (req, res) => {
   try { res.json({ presence: database.updateBotPresence(req.params.id, req.body || {}) }); }
   catch (error) { res.status(400).json({ error: { message: error.message } }); }
 });
+app.put('/api/bots/:id/workspace-profile', (req, res) => {
+  try { res.json({ profile: database.updateBotWorkspaceProfile(req.params.id, req.body || {}) }); }
+  catch (error) { res.status(400).json({ error: { message: error.message } }); }
+});
 app.get('/api/routines', (req, res) => res.json({ routines: database.listRoutines() }));
 app.get('/api/routine-updates', (req, res) => res.json({ updates: database.routineUpdatesSince(Number(req.query.since) || 0) }));
 app.post('/api/memories', (req, res) => {
@@ -417,7 +421,7 @@ app.post('/api/chat', async (req, res) => {
     const emit = event => { if (!res.destroyed) res.write('data: ' + JSON.stringify(event) + '\n\n'); };
     const heartbeat = setInterval(() => { if (!res.destroyed) res.write(': keepalive\n\n'); }, 15000);
     try {
-      await collaborate({ team, activeId: active_bot_id, messages: payload.messages || [], model: vision ? vision.model : useCodeModel ? CODE_MODEL : payload.model, base, key, mode: vision ? vision.mode : useCodeModel ? CODE_API_MODE : API_MODE, signal: ac.signal, emit, memories: database.searchMemories, botMemories: database.searchBotMemories, tasksForBot: database.tasksForBot, saveMemory: database.saveMemory, saveBotMemory: database.saveBotMemory, updateBotPresence: database.updateBotPresence, forgetMemory: database.deleteMemory, callTimeoutMs: COLLABORATION_CALL_TIMEOUT_MS, webSearch: !vision && !useCodeModel, workspace: workspaceTools() });
+      await collaborate({ team, activeId: active_bot_id, messages: payload.messages || [], model: vision ? vision.model : useCodeModel ? CODE_MODEL : payload.model, base, key, mode: vision ? vision.mode : useCodeModel ? CODE_API_MODE : API_MODE, signal: ac.signal, emit, memories: database.searchMemories, botMemories: database.searchBotMemories, tasksForBot: database.tasksForBot, saveMemory: database.saveMemory, saveBotMemory: database.saveBotMemory, updateBotPresence: database.updateBotPresence, updateBotWorkspaceProfile: database.updateBotWorkspaceProfile, forgetMemory: database.deleteMemory, callTimeoutMs: COLLABORATION_CALL_TIMEOUT_MS, webSearch: !vision && !useCodeModel, workspace: workspaceTools() });
     } catch (err) {
       if (!clientDisconnected) emit({ error: { message: deadlineReached ? '团队协作超过最长运行时间（' + Math.round(COLLABORATION_TIMEOUT_MS / 60000) + ' 分钟），已停止。可以让 Bot 继续上一轮，或缩小讨论范围。' : err.message } });
     }

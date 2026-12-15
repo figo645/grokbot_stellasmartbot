@@ -548,7 +548,7 @@
   function renderBotManager() {
     $('#manager-list').innerHTML = bots.length ? bots.map(function (b) {
       return '<div class="manager-row">' + blobHtml(b.color, 'manager-avatar', b.avatarShape) +
-        '<div class="manager-copy"><strong>' + esc(b.name) + '</strong><span>' + esc(b.role || 'No description') + '</span></div>' +
+        '<div class="manager-copy"><strong>' + esc(b.name) + '</strong><span>' + esc(b.role || 'No description') + (b.officeName ? ' · ' + esc(b.officeName) : '') + '</span></div>' +
         '<button class="btn ghost manager-edit" data-edit-bot="' + esc(b.id) + '">Edit</button>' +
         '<button class="icon-btn manager-delete" data-delete-bot="' + esc(b.id) + '" title="Delete ' + esc(b.name) + '">' + ICONS.trash + '</button></div>';
     }).join('') : '<div class="manager-empty">No Bots yet. Add your first teammate.</div>';
@@ -1691,6 +1691,17 @@
             var presence = ev.presence.presence;
             var presenceBot = bots.find(function (item) { return item.id === presence.botId; });
             if (presenceBot) { presenceBot.presence = presence; renderSidebar(); }
+          }
+          if (ev.workspaceProfile && ev.workspaceProfile.status === 'updated' && ev.workspaceProfile.profile) {
+            var profile = ev.workspaceProfile.profile;
+            var profileBot = bots.find(function (item) { return item.id === profile.botId; });
+            if (profileBot) {
+              profileBot.role = profile.role;
+              profileBot.officeName = profile.officeName;
+              profileBot.officeDescription = profile.officeDescription;
+              profileBot.version = profile.version;
+              renderSidebar(); renderChat();
+            }
           }
           if (ev.meeting) {
             var meeting = ev.meeting;

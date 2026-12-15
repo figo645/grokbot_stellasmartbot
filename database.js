@@ -621,6 +621,27 @@ function updateBotPresence(botId, changes = {}) {
   return { botId, mood, affinity, note, updatedAt };
 }
 
+// A Bot may update only its own virtual workspace profile through the chat
+// tool.  This is master data, so it is versioned independently of runtime
+// mood/presence and survives both Web and desktop clients.
+function updateBotWorkspaceProfile(botId, changes = {}, { changedBy = 'bot-self-service' } = {}) {
+  const old = master.prepare('SELECT * FROM bots WHERE id=? AND archived_at IS NULL').get(botId);
+  if (!old) throw new Error('Bot not found');
+  const role = typeof changes.role === 'string' ? changes.role.trim().slice(0, 2000) : old.role;
+  const officeName = typeof changes.officeName === 'string' ? changes.officeName.trim().slice(0, 80) : old.office_name;
+  const officeDescription = typeof changes.officeDescription === 'string' ? changes.officeDescription.trim().slice(0, 500) : old.office_description;
+  const before = botSnapshot({ ...old, genderPresentation: old.gender_presentation, conversationStyle: old.conversation_style, avatarShape: old.avatar_shape, isDirector: !!old.is_director, officeName: old.office_name, officeDescription: old.office_description });
+  const after = { ...before, role, officeName, officeDescription };
+  if (JSON.stringify(before) !== JSON.stringify(after)) {
+    const now = Date.now();
+    const version = old.version + 1;
+    master.prepare('UPDATE bots SET role=?,office_name=?,office_description=?,version=?,updated_at=? WHERE id=?').run(role, officeName, officeDescription, version, now, botId);
+    saveRevision('bot', botId, version, 'workspace-profile-updated', after, now, String(changedBy).slice(0, 100));
+    return { botId, role, officeName, officeDescription, version, updatedAt: now };
+  }
+  return { botId, role, officeName, officeDescription, version: old.version, updatedAt: old.updated_at };
+}
+
 const listRevisionsStmt = master.prepare(`SELECT revision_id AS revisionId,entity_type AS entityType,entity_id AS entityId,
   version,action,snapshot_json AS snapshot,changed_at AS changedAt,changed_by AS changedBy
   FROM master_revisions WHERE (? IS NULL OR entity_type=?) AND (? IS NULL OR entity_id=?) ORDER BY revision_id DESC LIMIT ?`);
@@ -651,6 +672,7 @@ module.exports = {
   deleteBotMemory: id => botMemoryDeleteStmt.run(id).changes > 0,
   clearBotMemories: botId => runtime.prepare('DELETE FROM bot_memories WHERE bot_id=?').run(botId).changes,
   updateBotPresence,
+  updateBotWorkspaceProfile,
   dueRoutines: now => dueRoutinesStmt.all(now),
   unscheduledRoutines: () => unscheduledRoutinesStmt.all(),
   routineById: id => routineById.get(id),

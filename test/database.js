@@ -65,6 +65,10 @@ const avatarSaved = database.readState().state.bots[0];
 assert.equal(avatarSaved.avatarShape, 'star');
 assert.equal(avatarSaved.color, '#fb3048');
 assert.ok(avatarSaved.version > avatarVersion, 'avatar changes are versioned as master-data edits');
+const movedOffice = database.updateBotWorkspaceProfile('bot-one', { officeName: '8F · Knowledge Lab', officeDescription: '知识库与研究资料工作室。' });
+assert.equal(movedOffice.officeName, '8F · Knowledge Lab');
+assert.equal(database.readState().state.bots.find(bot => bot.id === 'bot-one').officeName, '8F · Knowledge Lab', 'a Bot workspace profile persists in shared master data');
+assert.ok(database.masterRevisions({ entityType: 'bot', entityId: 'bot-one' }).some(revision => revision.action === 'workspace-profile-updated'), 'workspace profile changes are versioned');
 
 const saved = database.saveMemory({ content: '用户偏好中文，喜欢简洁回复', tags: ['偏好'] });
 assert.ok(database.searchMemories('希望用中文回答').some(memory => memory.id === saved.id));

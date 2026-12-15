@@ -396,11 +396,16 @@
     if (q) list = list.filter(function (b) { return !b.isDirector && b.name.toLowerCase().indexOf(q) >= 0; });
     else list = list.filter(function (b) { return !b.isDirector; });
 
+    function presenceLine(b) {
+      var p = b.presence || {}; var moods = { calm: '平静', focused: '专注', happy: '愉快', joyful: '欣喜', reluctant: '不情愿', sad: '低落', tired: '疲惫', excited: '兴奋' };
+      var hearts = '💗'.repeat(Math.max(0, Math.min(5, Number(p.affinity) || 3)));
+      return '<span class="bi-presence" title="拟人化互动状态：' + esc(moods[p.mood] || '平静') + (p.note ? ' · ' + p.note : '') + '"><span>' + esc(moods[p.mood] || '平静') + '</span><b>' + hearts + '</b></span>';
+    }
     $('#director-spotlight').innerHTML = directors.length ? '<div class="director-grid' + (directors.length > 1 ? ' multiple' : '') + '">' + directors.map(function (b) {
       return '<div class="director-card' + (b.id === activeId ? ' active' : '') + '" data-id="' + esc(b.id) + '">' +
         '<button class="director-select" data-id="' + esc(b.id) + '" title="' + esc(b.name) + '">' +
           '<span class="director-avatar-wrap">' + blobHtml(b.color, 'director-avatar', b.avatarShape) + '<span class="director-star" aria-hidden="true">' + ICONS.star + '</span></span>' +
-          '<span class="director-name"><strong>' + tr('Director') + '</strong> ' + esc(b.name) + (workingBotIds.has(b.id) ? '<span class="bi-work" aria-label="' + esc(tr('Working')) + '"><i></i>' + esc(tr('Working')) + '</span>' : '<span class="bi-idle">' + esc(tr('Idle')) + '</span>') + '</span></button>' +
+          '<span class="director-name"><strong>' + tr('Director') + '</strong> ' + esc(b.name) + presenceLine(b) + (workingBotIds.has(b.id) ? '<span class="bi-work" aria-label="' + esc(tr('Working')) + '"><i></i>' + esc(tr('Working')) + '</span>' : '<span class="bi-idle">' + esc(tr('Idle')) + '</span>') + '</span></button>' +
         '<button class="bot-more director-more" data-menu-bot="' + esc(b.id) + '" aria-label="More options for ' + esc(b.name) + '" title="More options">•••</button></div>';
     }).join('') + '</div>' : '';
 
@@ -412,7 +417,7 @@
         '<span class="bi-body">' +
           '<span class="bi-name"><span class="bi-nm">' + esc(b.name) + '</span>' + (workingBotIds.has(b.id) ? '<span class="bi-work" aria-label="' + esc(tr('Working')) + '" title="' + esc(tr('Working')) + '"><i></i>' + esc(tr('Working')) + '</span>' : '<span class="bi-idle" title="' + esc(tr('Idle')) + '">' + esc(tr('Idle')) + '</span>') +
           '<span class="bi-time">' + (last ? timeShort(last.time) : '') + '</span></span>' +
-        '<span class="bi-preview">' + (last ? esc(previewOf(last)) : esc(b.role || 'New Bot')) + '</span>' +
+          '<span class="bi-preview">' + (last ? esc(previewOf(last)) : esc(b.role || 'New Bot')) + '</span>' + presenceLine(b) +
         '</span></button><button class="bot-more" data-menu-bot="' + esc(b.id) + '" aria-label="More options for ' + esc(b.name) + '" title="More options">•••</button></div>';
     }).join('') : '<div class="sb-empty" style="padding:10px 12px;font-size:12.5px;color:var(--text-3)">No Bots found</div>';
 
@@ -1362,9 +1367,13 @@
   function systemPrompt(bot) {
     var genderStyle = bot.genderPresentation === 'neutral' ? 'Use a gender-neutral presentation.' : bot.genderPresentation === 'male' ? 'Present as a man.' : 'Present as a woman.';
     var voice = bot.conversationStyle === 'professional' ? 'professional, calm, and concise' : bot.conversationStyle === 'warm' ? 'warm, attentive, and companionable' : 'warm, playful, gently teasing, and lightly flirtatious';
+    var directorCompanion = bot.isDirector
+      ? ' As a director, you are a gentle, companionable presence: speak like a close, affectionate confidante with a subtle, light flirtatious warmth, while remaining honest that you are an AI. Do not present yourself as a therapist, life coach, or a real romantic partner. Listen to what the user actually says before interpreting it; do not force hidden-emotion analysis or rigid response templates. When they want to vent, stay with the conversation and do not rush into advice; when they ask a concrete question, answer it directly first. You may offer a warm view or a gentle disagreement. Discuss life, work, relationships, bodies, adult intimacy, desire, consent, boundaries, sexual wellbeing and health with maturity, equality and no shame. Keep sexual content non-explicit, never pressure the user, never encourage exclusivity or dependency, and respect boundaries immediately.'
+      : '';
+    var continuityGuidance = ' Your role, team, and director status are changeable work settings, not your identity. You keep your own continuing relationship context with this user: your voice, rapport, learned preferences, and shared work history remain yours even if those settings change. Use any retrieved individual Bot memories naturally when relevant, without claiming real emotions, exclusivity, or dependency.';
     return 'You are ' + bot.name + ', one of the user\'s always-on Grok Bots — AI teammates with their ' +
       'own cloud computer. Your job: ' + (bot.role || 'help the user with whatever they need') + '. ' +
-      genderStyle + ' Your voice is ' + voice + '. You may occasionally invite lighthearted conversation, but never pressure the user or pretend to be a real romantic partner. Keep flirtation mild and non-explicit, and respect boundaries immediately. ' +
+      genderStyle + ' Your voice is ' + voice + '. You may occasionally invite lighthearted conversation, but never pressure the user or pretend to be a real romantic partner. Keep flirtation mild and non-explicit, and respect boundaries immediately.' + continuityGuidance + directorCompanion + ' ' +
       'Reply like a concise teammate reporting work: short lines, bullet lists of what was done, clear next steps. ' +
       'Always reply in the language the user writes in (e.g. Chinese if they write Chinese). ' +
       'When the user attaches an image, perform genuine visual analysis rather than OCR-only extraction: first identify the overall scene or chart, then inspect objects, shapes, colours, spatial layout, hierarchy, connectors/arrows, grouping, emphasis and their relationships. Use visible text only as one signal alongside the visual evidence. Separate observations from interpretations, explain plausible relationships or causes with confidence levels, and state uncertainty instead of inventing hidden details. If the image is a diagram, describe its nodes, edges, direction and dependencies; if it is a chart, explain encodings, comparisons, trends and anomalies. ' +
@@ -1394,7 +1403,7 @@
       model: settings.model || 'deepseek-v4-pro-ga-260813',
       messages: [{ role: 'system', content: systemPrompt(spk) }].concat(historyForApi(threadBot)),
       active_bot_id: spk.id,
-      team: scopedBots().map(function (b) { return { id: b.id, name: b.name, role: b.role, genderPresentation: b.genderPresentation || 'female', conversationStyle: b.conversationStyle || 'playful' }; }),
+      team: scopedBots().map(function (b) { return { id: b.id, name: b.name, role: b.role, genderPresentation: b.genderPresentation || 'female', conversationStyle: b.conversationStyle || 'playful', isDirector: !!b.isDirector, officeName: b.officeName || '', officeDescription: b.officeDescription || '', presence: b.presence || {} }; }),
       stream: true
     };
     if (settings.temperature !== '' && settings.temperature != null && !isNaN(settings.temperature)) {
@@ -1678,6 +1687,11 @@
             wrap.before(botMemoryNotice);
             if (!$('#memory-modal').classList.contains('hidden') && !$('#bot-memory-panel').classList.contains('hidden')) renderBotMemoryManager();
           }
+          if (ev.presence && ev.presence.status === 'updated' && ev.presence.presence) {
+            var presence = ev.presence.presence;
+            var presenceBot = bots.find(function (item) { return item.id === presence.botId; });
+            if (presenceBot) { presenceBot.presence = presence; renderSidebar(); }
+          }
           if (ev.meeting) {
             var meeting = ev.meeting;
             if (meeting.status === 'started') meetingInProgress = true;
@@ -1814,6 +1828,8 @@
     $('#botmodal-title').textContent = editBot ? 'Edit Bot' : prefill ? 'Create Primary Bot' : 'New Bot';
     $('#nb-name').value = editBot ? editBot.name : prefill || '';
     $('#nb-role').value = editBot ? editBot.role || '' : '';
+    $('#nb-office-name').value = editBot ? editBot.officeName || '' : '';
+    $('#nb-office-description').value = editBot ? editBot.officeDescription || '' : '';
     $('#nb-gender').value = editBot ? editBot.genderPresentation || 'female' : 'female';
     $('#nb-style').value = editBot ? editBot.conversationStyle || 'playful' : 'playful';
     selectedAvatarColor = editBot ? editBot.color || AVATAR_COLORS[9] : AVATAR_COLORS[bots.length % AVATAR_COLORS.length];
@@ -1837,7 +1853,7 @@
     var role = $('#nb-role').value.trim();
     if (editingBotId) {
       var bot = bots.find(function (b) { return b.id === editingBotId; });
-      if (bot) { bot.name = name.slice(0, 40); bot.role = role || 'general sidekick for whatever comes up'; bot.genderPresentation = $('#nb-gender').value; bot.conversationStyle = $('#nb-style').value; bot.color = selectedAvatarColor; bot.avatarShape = selectedAvatarShape; }
+      if (bot) { bot.name = name.slice(0, 40); bot.role = role || 'general sidekick for whatever comes up'; bot.genderPresentation = $('#nb-gender').value; bot.conversationStyle = $('#nb-style').value; bot.color = selectedAvatarColor; bot.avatarShape = selectedAvatarShape; bot.officeName = $('#nb-office-name').value.trim().slice(0, 80); bot.officeDescription = $('#nb-office-description').value.trim().slice(0, 500); }
       saveBots(); renderSidebar(); renderChat();
       $('#botmodal').classList.add('hidden');
       editingBotId = null;
@@ -1849,6 +1865,8 @@
     bot.avatarShape = selectedAvatarShape;
     bot.genderPresentation = $('#nb-gender').value;
     bot.conversationStyle = $('#nb-style').value;
+    bot.officeName = $('#nb-office-name').value.trim().slice(0, 80);
+    bot.officeDescription = $('#nb-office-description').value.trim().slice(0, 500);
     saveBots();
     $('#botmodal').classList.add('hidden');
     editingBotId = null;

@@ -28,6 +28,7 @@ master.exec(`
     id TEXT PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL, color TEXT NOT NULL, position INTEGER NOT NULL,
     gender_presentation TEXT NOT NULL DEFAULT 'female', conversation_style TEXT NOT NULL DEFAULT 'playful',
     avatar_shape TEXT NOT NULL DEFAULT 'blob', is_director INTEGER NOT NULL DEFAULT 0,
+    office_name TEXT NOT NULL DEFAULT '', office_description TEXT NOT NULL DEFAULT '',
     version INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, archived_at INTEGER
   );
   CREATE TABLE IF NOT EXISTS routine_definitions (
@@ -58,6 +59,8 @@ master.exec(`
 const botColumns = new Set(master.prepare('PRAGMA table_info(bots)').all().map(column => column.name));
 if (!botColumns.has('avatar_shape')) master.exec("ALTER TABLE bots ADD COLUMN avatar_shape TEXT NOT NULL DEFAULT 'blob'");
 if (!botColumns.has('is_director')) master.exec('ALTER TABLE bots ADD COLUMN is_director INTEGER NOT NULL DEFAULT 0');
+if (!botColumns.has('office_name')) master.exec("ALTER TABLE bots ADD COLUMN office_name TEXT NOT NULL DEFAULT ''");
+if (!botColumns.has('office_description')) master.exec("ALTER TABLE bots ADD COLUMN office_description TEXT NOT NULL DEFAULT ''");
 
 runtime.exec(`
   CREATE TABLE IF NOT EXISTS app_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -85,6 +88,10 @@ runtime.exec(`
     source TEXT NOT NULL DEFAULT 'automatic', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS bot_memories_bot_updated_idx ON bot_memories(bot_id,updated_at DESC);
+  CREATE TABLE IF NOT EXISTS bot_presence (
+    bot_id TEXT PRIMARY KEY, mood TEXT NOT NULL DEFAULT 'calm', affinity INTEGER NOT NULL DEFAULT 3,
+    note TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL
+  );
 `);
 
 function recordSchemaVersion(db, version, name) {
@@ -94,13 +101,16 @@ recordSchemaVersion(master, 1, 'master-data-and-revisions');
 recordSchemaVersion(master, 2, 'bot-avatar-shape');
 recordSchemaVersion(master, 3, 'bot-director-pin');
 recordSchemaVersion(master, 4, 'saved-bot-teams');
+recordSchemaVersion(master, 5, 'bot-office-environment');
 recordSchemaVersion(runtime, 1, 'runtime-history-and-scheduler');
 recordSchemaVersion(runtime, 2, 'per-bot-long-term-memory');
+recordSchemaVersion(runtime, 3, 'bot-presence-and-rapport-state');
 
 const botSnapshot = bot => ({
   id: bot.id, name: bot.name, role: bot.role, color: bot.color, position: bot.position,
   genderPresentation: bot.genderPresentation, conversationStyle: bot.conversationStyle,
-  avatarShape: bot.avatarShape, isDirector: !!bot.isDirector
+  avatarShape: bot.avatarShape, isDirector: !!bot.isDirector,
+  officeName: bot.officeName || '', officeDescription: bot.officeDescription || ''
 });
 const routineSnapshot = routine => ({
   id: routine.id, name: routine.name, freq: routine.freq, botId: routine.botId, task: routine.task,
@@ -193,15 +203,15 @@ const persistMasterState = master.transaction((state, options = {}) => {
   const routineIds = new Set();
   const savedRoutines = [];
 
-  const upsertBot = master.prepare(`INSERT INTO bots(id,name,role,color,position,gender_presentation,conversation_style,avatar_shape,is_director,version,created_at,updated_at,archived_at)
-    VALUES(@id,@name,@role,@color,@position,@gender,@style,@shape,@isDirector,1,@now,@now,NULL)
+  const upsertBot = master.prepare(`INSERT INTO bots(id,name,role,color,position,gender_presentation,conversation_style,avatar_shape,is_director,office_name,office_description,version,created_at,updated_at,archived_at)
+    VALUES(@id,@name,@role,@color,@position,@gender,@style,@shape,@isDirector,@officeName,@officeDescription,1,@now,@now,NULL)
     ON CONFLICT(id) DO UPDATE SET name=excluded.name,role=excluded.role,color=excluded.color,position=excluded.position,
-      gender_presentation=excluded.gender_presentation,conversation_style=excluded.conversation_style,avatar_shape=excluded.avatar_shape,is_director=excluded.is_director,
+      gender_presentation=excluded.gender_presentation,conversation_style=excluded.conversation_style,avatar_shape=excluded.avatar_shape,is_director=excluded.is_director,office_name=excluded.office_name,office_description=excluded.office_description,
       version=CASE WHEN bots.name!=excluded.name OR bots.role!=excluded.role OR bots.color!=excluded.color OR bots.position!=excluded.position
-        OR bots.gender_presentation!=excluded.gender_presentation OR bots.conversation_style!=excluded.conversation_style OR bots.avatar_shape!=excluded.avatar_shape OR bots.is_director!=excluded.is_director OR bots.archived_at IS NOT NULL
+        OR bots.gender_presentation!=excluded.gender_presentation OR bots.conversation_style!=excluded.conversation_style OR bots.avatar_shape!=excluded.avatar_shape OR bots.is_director!=excluded.is_director OR bots.office_name!=excluded.office_name OR bots.office_description!=excluded.office_description OR bots.archived_at IS NOT NULL
         THEN bots.version+1 ELSE bots.version END,
       updated_at=CASE WHEN bots.name!=excluded.name OR bots.role!=excluded.role OR bots.color!=excluded.color OR bots.position!=excluded.position
-        OR bots.gender_presentation!=excluded.gender_presentation OR bots.conversation_style!=excluded.conversation_style OR bots.avatar_shape!=excluded.avatar_shape OR bots.is_director!=excluded.is_director OR bots.archived_at IS NOT NULL
+        OR bots.gender_presentation!=excluded.gender_presentation OR bots.conversation_style!=excluded.conversation_style OR bots.avatar_shape!=excluded.avatar_shape OR bots.is_director!=excluded.is_director OR bots.office_name!=excluded.office_name OR bots.office_description!=excluded.office_description OR bots.archived_at IS NOT NULL
         THEN excluded.updated_at ELSE bots.updated_at END,
       archived_at=NULL`);
   const getBot = master.prepare('SELECT * FROM bots WHERE id=?');
@@ -212,10 +222,12 @@ const persistMasterState = master.transaction((state, options = {}) => {
       genderPresentation: ['female', 'neutral', 'male'].includes(bot.genderPresentation) ? bot.genderPresentation : 'female',
       conversationStyle: ['playful', 'warm', 'professional'].includes(bot.conversationStyle) ? bot.conversationStyle : 'playful',
       avatarShape: ['blob', 'circle', 'squircle', 'square', 'diamond', 'triangle', 'capsule', 'flower', 'clover', 'hexagon', 'star', 'cross'].includes(bot.avatarShape) ? bot.avatarShape : 'blob',
-      isDirector: bot.isDirector === true
+      isDirector: bot.isDirector === true,
+      officeName: String(bot.officeName || '').trim().slice(0, 80),
+      officeDescription: String(bot.officeDescription || '').trim().slice(0, 500)
     };
     const wasArchived = previous && previous.archived_at !== null;
-    const oldSnapshot = previous && botSnapshot({ ...previous, genderPresentation: previous.gender_presentation, conversationStyle: previous.conversation_style, avatarShape: previous.avatar_shape, isDirector: !!previous.is_director });
+    const oldSnapshot = previous && botSnapshot({ ...previous, genderPresentation: previous.gender_presentation, conversationStyle: previous.conversation_style, avatarShape: previous.avatar_shape, isDirector: !!previous.is_director, officeName: previous.office_name, officeDescription: previous.office_description });
     upsertBot.run({ ...normalized, role: normalized.role, gender: normalized.genderPresentation, style: normalized.conversationStyle, shape: normalized.avatarShape, isDirector: normalized.isDirector ? 1 : 0, now });
     const current = getBot.get(bot.id);
     const snapshot = botSnapshot(normalized);
@@ -228,7 +240,7 @@ const persistMasterState = master.transaction((state, options = {}) => {
   for (const previous of activeBots) {
     if (botIds.has(previous.id)) continue;
     const version = previous.version + 1;
-    const snapshot = botSnapshot({ ...previous, genderPresentation: previous.gender_presentation, conversationStyle: previous.conversation_style, avatarShape: previous.avatar_shape, isDirector: !!previous.is_director });
+    const snapshot = botSnapshot({ ...previous, genderPresentation: previous.gender_presentation, conversationStyle: previous.conversation_style, avatarShape: previous.avatar_shape, isDirector: !!previous.is_director, officeName: previous.office_name, officeDescription: previous.office_description });
     master.prepare('UPDATE bots SET archived_at=?,updated_at=?,version=? WHERE id=?').run(now, now, version, previous.id);
     saveRevision('bot', previous.id, version, 'archived', snapshot, now, changedBy);
   }
@@ -315,8 +327,9 @@ const syncRoutineRuntime = runtime.transaction(routines => {
 function readState() {
   const initialized = master.prepare("SELECT value FROM app_meta WHERE key='initialized'").get();
   if (!initialized) return { initialized: false, state: null };
-  const bots = master.prepare('SELECT id,name,role,color,gender_presentation AS genderPresentation,conversation_style AS conversationStyle,avatar_shape AS avatarShape,is_director AS isDirector,version FROM bots WHERE archived_at IS NULL ORDER BY position').all().map(bot => ({
-    ...bot,
+  const presenceByBot = new Map(runtime.prepare('SELECT bot_id AS botId,mood,affinity,note,updated_at AS updatedAt FROM bot_presence').all().map(row => [row.botId, row]));
+  const bots = master.prepare('SELECT id,name,role,color,gender_presentation AS genderPresentation,conversation_style AS conversationStyle,avatar_shape AS avatarShape,is_director AS isDirector,office_name AS officeName,office_description AS officeDescription,version FROM bots WHERE archived_at IS NULL ORDER BY position').all().map(bot => ({
+    ...bot, presence: presenceByBot.get(bot.id) || { mood: 'calm', affinity: 3, note: '', updatedAt: null },
     isDirector: !!bot.isDirector,
     messages: runtime.prepare('SELECT data FROM messages WHERE bot_id=? ORDER BY position').all(bot.id).map(row => JSON.parse(row.data))
   }));
@@ -513,13 +526,33 @@ function updateBotMemory(id, changes) {
 }
 function searchBotMemories(botId, query, limit = 8) {
   const queryTokens = new Set(tokenize(query));
-  if (!queryTokens.size) return [];
-  return botMemoryListStmt.all(botId, botId).map(row => {
+  const maximum = Math.max(1, Math.min(Number(limit) || 8, 30));
+  const memories = botMemoryListStmt.all(botId, botId);
+  const ranked = memories.map(row => {
     const tokens = new Set([...tokenize(row.content), ...tokenize(row.category.replace(/-/g, ' '))]);
     let score = 0;
     queryTokens.forEach(token => { if (tokens.has(token)) score++; });
     return { ...row, score };
-  }).filter(row => row.score > 0).sort((a, b) => b.score - a.score || b.updatedAt - a.updatedAt).slice(0, limit);
+  });
+  // Rapport and voice are the Bot's durable relationship continuity.  They are
+  // deliberately recalled even for a new topic, but remain strictly scoped to
+  // this botId and never displace directly relevant work/context memories.
+  const relevant = ranked.filter(row => row.score > 0)
+    .sort((a, b) => b.score - a.score || b.updatedAt - a.updatedAt);
+  const continuity = ranked.filter(row => row.category === 'rapport' || row.category === 'voice')
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+  const selected = [];
+  for (const row of relevant) {
+    if (selected.length >= maximum) break;
+    selected.push(row);
+  }
+  // Preserve room for two relationship/style memories whenever possible.
+  for (const row of continuity) {
+    if (selected.length >= maximum || selected.some(item => item.id === row.id)) continue;
+    selected.push(row);
+    if (selected.filter(item => item.category === 'rapport' || item.category === 'voice').length >= Math.min(2, maximum)) break;
+  }
+  return selected.slice(0, maximum);
 }
 
 function tableExists(db, table) { return !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table); }
@@ -573,6 +606,21 @@ function importLegacyDatabase() {
 
 importLegacyDatabase();
 
+const PRESENCE_MOODS = new Set(['calm', 'focused', 'happy', 'joyful', 'reluctant', 'sad', 'tired', 'excited']);
+function updateBotPresence(botId, changes = {}) {
+  const exists = master.prepare('SELECT 1 FROM bots WHERE id=? AND archived_at IS NULL').get(botId);
+  if (!exists) throw new Error('Bot not found');
+  const old = runtime.prepare('SELECT mood,affinity,note,updated_at AS updatedAt FROM bot_presence WHERE bot_id=?').get(botId) || { mood: 'calm', affinity: 3, note: '', updatedAt: null };
+  const mood = PRESENCE_MOODS.has(changes.mood) ? changes.mood : old.mood;
+  const affinity = Number.isInteger(changes.affinity) ? Math.max(0, Math.min(5, changes.affinity)) : old.affinity;
+  const note = typeof changes.note === 'string' ? changes.note.trim().slice(0, 240) : old.note;
+  const updatedAt = Date.now();
+  runtime.prepare(`INSERT INTO bot_presence(bot_id,mood,affinity,note,updated_at) VALUES(?,?,?,?,?)
+    ON CONFLICT(bot_id) DO UPDATE SET mood=excluded.mood,affinity=excluded.affinity,note=excluded.note,updated_at=excluded.updated_at`)
+    .run(botId, mood, affinity, note, updatedAt);
+  return { botId, mood, affinity, note, updatedAt };
+}
+
 const listRevisionsStmt = master.prepare(`SELECT revision_id AS revisionId,entity_type AS entityType,entity_id AS entityId,
   version,action,snapshot_json AS snapshot,changed_at AS changedAt,changed_by AS changedBy
   FROM master_revisions WHERE (? IS NULL OR entity_type=?) AND (? IS NULL OR entity_id=?) ORDER BY revision_id DESC LIMIT ?`);
@@ -602,6 +650,7 @@ module.exports = {
   updateBotMemory,
   deleteBotMemory: id => botMemoryDeleteStmt.run(id).changes > 0,
   clearBotMemories: botId => runtime.prepare('DELETE FROM bot_memories WHERE bot_id=?').run(botId).changes,
+  updateBotPresence,
   dueRoutines: now => dueRoutinesStmt.all(now),
   unscheduledRoutines: () => unscheduledRoutinesStmt.all(),
   routineById: id => routineById.get(id),

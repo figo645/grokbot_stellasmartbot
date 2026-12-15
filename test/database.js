@@ -12,7 +12,7 @@ const database = require('../database');
 assert.deepEqual(database.readState(), { initialized: false, state: null });
 database.replaceState({
   bots: [
-    { id: 'bot-one', name: 'Planner', role: 'Plans projects', color: '#123456', avatarShape: 'hexagon', isDirector: true, messages: [{ role: 'user', content: 'Persist me', time: 1 }] },
+    { id: 'bot-one', name: 'Planner', role: 'Plans projects', color: '#123456', avatarShape: 'hexagon', isDirector: true, officeName: '12F · Strategy Studio', officeDescription: 'A quiet planning room.', messages: [{ role: 'user', content: 'Persist me', time: 1 }] },
     { id: 'bot-two', name: 'Writer', role: 'Writes', color: '#654321', messages: [] }
   ],
   routines: [
@@ -29,6 +29,10 @@ assert.equal(restored.state.bots[0].genderPresentation, 'female');
 assert.equal(restored.state.bots[0].conversationStyle, 'playful');
 assert.equal(restored.state.bots[0].avatarShape, 'hexagon', 'Bot avatar shape persists in master data');
 assert.equal(restored.state.bots[0].isDirector, true, 'director pin persists in master data');
+assert.equal(restored.state.bots[0].officeName, '12F · Strategy Studio', 'office identity persists in master data');
+const happyPresence = database.updateBotPresence('bot-one', { mood: 'happy', affinity: 4, note: '完成了一次有意义的协作。' });
+assert.equal(happyPresence.affinity, 4);
+assert.equal(database.readState().state.bots.find(bot => bot.id === 'bot-one').presence.mood, 'happy', 'presence is shared runtime state');
 assert.equal(restored.state.routines[0].botId, 'bot-one');
 assert.equal(restored.state.routines[1].enabled, true);
 assert.equal(database.tasksForBot('bot-one').length, 3);
@@ -80,7 +84,13 @@ assert.equal(database.listBotMemories('bot-one')[0].category, 'context');
 assert.throws(() => database.createBotMemory({ botId: 'bot-one', content: 'API key: secret-value' }), /Secrets/);
 assert.equal(database.deleteBotMemory(botMemory.id), true);
 database.createBotMemory({ botId: 'bot-one', category: 'voice', content: '答复先给结论，再列要点。' });
-assert.equal(database.clearBotMemories('bot-one'), 1, 'a Bot memory collection can be cleared');
+const relationshipMemory = database.createBotMemory({ botId: 'bot-one', category: 'rapport', content: '用户需要倾诉时，先自然陪伴，不急着给方案。' });
+database.createBotMemory({ botId: 'bot-two', category: 'rapport', content: '这是另一个 Bot 的专属互动习惯。' });
+const continuityRecall = database.searchBotMemories('bot-one', '今天天气怎么样', 4);
+assert.ok(continuityRecall.some(memory => memory.id === relationshipMemory.id), 'rapport persists across unrelated topics');
+assert.ok(continuityRecall.some(memory => memory.category === 'voice'), 'voice persists across unrelated topics');
+assert.ok(!continuityRecall.some(memory => memory.botId === 'bot-two'), 'continuity memories never cross Bot boundaries');
+assert.equal(database.clearBotMemories('bot-one'), 2, 'a Bot memory collection can be cleared');
 assert.equal(database.listBotMemories('bot-one').length, 0);
 
 const now = Date.now();

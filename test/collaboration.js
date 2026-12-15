@@ -37,6 +37,20 @@ async function main() {
   assert.ok(events.some(e => e.collaboration?.status === 'completed' && e.collaboration.name === 'Account Manager'));
   assert.ok(events.some(e => e.choices?.[0]?.delta?.content?.includes('我已咨询')));
 
+  let directorRequest;
+  await collaborate({
+    team: [{ id: 'director', name: 'Director', role: '协调团队', isDirector: true }], activeId: 'director',
+    messages: [{ role: 'user', content: '今天有点累，想随便聊聊。' }], model: 'test', base: 'https://provider.invalid/v3', key: 'test', mode: 'responses', signal: new AbortController().signal,
+    emit() {}, webSearch: false,
+    fetchImpl: async (url, options) => {
+      directorRequest = JSON.parse(options.body);
+      return { ok: true, status: 200, json: async () => ({ output: [{ type: 'message', content: [{ type: 'output_text', text: '那我陪你缓一会儿。' }] }] }) };
+    }
+  });
+  assert.match(directorRequest.input[0].content, /gentle, companionable presence/);
+  assert.match(directorRequest.input[0].content, /not act as a therapist/);
+  assert.match(directorRequest.input[0].content, /director status are changeable work settings/);
+
   let taskLookupCalls = 0;
   const taskRequests = [];
   await collaborate({

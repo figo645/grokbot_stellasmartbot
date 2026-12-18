@@ -17,11 +17,32 @@ async function main() {
     activeId: 'chief', messages: [{ role: 'user', content: '问问 Account Manager 团队账号状态' }],
     model: 'test', base: 'https://provider.invalid/v3', key: 'test', mode: 'responses', signal: new AbortController().signal,
     emit: event => events.push(event),
+    botMemories: id => id === 'chief'
+      ? [{ category: 'rapport', content: 'CHIEF_PRIVATE_MEMORY_ONLY' }]
+      : [{ category: 'work-history', content: 'ACCOUNT_PRIVATE_MEMORY_ONLY' }],
+    conversationForBot: id => id === 'account' ? {
+      messages: [
+        { role: 'user', content: 'ACCOUNT_CONVERSATION_HISTORY_SENTINEL: 我和用户聊过钢琴曲与圣诞插画。' },
+        { role: 'assistant', content: '我们一起完成了几项创作。' }
+      ],
+      summary: null
+    } : null,
     tasksForBot: id => id === 'chief' ? assignedTasks : [],
     fetchImpl: async (url, options) => {
       assert.equal(url, 'https://provider.invalid/v3/responses');
       const body = JSON.parse(options.body);
       requests.push(body);
+      if (requests.length === 1) {
+        assert.ok(body.input[0].content.includes('CHIEF_PRIVATE_MEMORY_ONLY'));
+        assert.ok(!body.input[0].content.includes('ACCOUNT_PRIVATE_MEMORY_ONLY'), 'A Bot cannot see a teammate private memory before a conversation');
+        assert.match(body.input[0].content, /Bot memory privacy and exchange rule/);
+      }
+      if (requests.length === 2) {
+        assert.ok(body.input[0].content.includes('ACCOUNT_PRIVATE_MEMORY_ONLY'), 'The contacted Bot receives only its own retrieved memory');
+        assert.match(body.input[0].content, /cannot see the caller's memories/);
+        assert.ok(body.input.some(message => JSON.stringify(message).includes('ACCOUNT_CONVERSATION_HISTORY_SENTINEL')), 'The contacted Bot analyzes its own conversation history before replying');
+        assert.ok(body.input[0].content.includes('inspect your own conversation history'));
+      }
       const next = queue.shift();
       return { ok: true, status: 200, json: async () => next };
     }
@@ -269,6 +290,8 @@ async function main() {
   assert.deepEqual(visualContent[0], { type: 'input_text', text: '请分析图中的结构关系' });
   assert.deepEqual(visualContent[1], { type: 'input_image', image_url: 'data:image/jpeg;base64,AA==' }, 'image attachment is transmitted as a Responses API visual input');
 
+  const manualCancel = new AbortController();
+  setTimeout(() => manualCancel.abort(new Error('用户取消')), 15);
   await assert.rejects(() => collaborate({
     team: [{ id: 'writer', name: 'Writer', role: '视觉分析' }], activeId: 'writer',
     messages: [{ role: 'user', content: [{ type: 'text', text: '分析这张图' }, { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,AA==' } }] }],
@@ -278,13 +301,13 @@ async function main() {
 
   await assert.rejects(() => collaborate({
     team: [{ id: 'writer', name: 'Writer', role: '' }], activeId: 'writer', messages: [{ role: 'user', content: 'hello' }],
-    model: 'test', base: 'https://provider.invalid/v3', key: 'test', mode: 'responses', signal: new AbortController().signal,
-    callTimeoutMs: 15, emit() {},
+    model: 'test', base: 'https://provider.invalid/v3', key: 'test', mode: 'responses', signal: manualCancel.signal,
+    emit() {},
     fetchImpl: async (url, options) => new Promise((resolve, reject) => {
       const keepAlive = setTimeout(() => {}, 1000);
       options.signal.addEventListener('abort', () => { clearTimeout(keepAlive); reject(options.signal.reason); }, { once: true });
     })
-  }), /单次模型请求超过 1 秒/);
+  }), /用户取消/);
 
   await assert.rejects(() => collaborate({
     team: [{ id: 'chief', name: 'Chief', role: '' }], activeId: 'missing', messages: [], model: 'test', base: '', key: 'test', mode: 'responses', signal: new AbortController().signal, emit() {}

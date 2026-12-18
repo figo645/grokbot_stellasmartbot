@@ -2,16 +2,17 @@
 
 const { app, BrowserWindow, dialog, ipcMain } = require('electron');
 const { spawn } = require('child_process');
-const net = require('net');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { normalizeRoot, assertExistingInWorkspace } = require('./workspace-policy');
 
+const DEFAULT_SHARED_SERVER_URL = 'http://127.0.0.1:3060';
+const LEGACY_APP_DATA_NAME = 'GrokBot';
 let windowRef;
 let serverProcess;
 let workspaceRoot = '';
-let port = 0;
+let port = 3060;
 let serverError = '';
 let serverUrl = '';
 let serverMode = 'embedded';
@@ -19,10 +20,21 @@ const settingsFile = () => path.join(app.getPath('userData'), 'workspace.json');
 
 function loadWorkspace() {
   try {
+    const currentDirectory = app.getPath('userData');
+    const oldDirectory = path.join(app.getPath('appData'), LEGACY_APP_DATA_NAME);
+    fs.mkdirSync(currentDirectory, { recursive: true });
+    for (const fileName of ['workspace.json', '.env']) {
+      const newFile = path.join(currentDirectory, fileName);
+      const oldFile = path.join(oldDirectory, fileName);
+      if (!fs.existsSync(newFile) && fs.existsSync(oldFile)) {
+        fs.copyFileSync(oldFile, newFile, fs.constants.COPYFILE_EXCL);
+        if (fileName === '.env') fs.chmodSync(newFile, 0o600);
+      }
+    }
     const settings = JSON.parse(fs.readFileSync(settingsFile(), 'utf8'));
     workspaceRoot = normalizeRoot(settings.root);
-    sharedServerUrl = normalizeServerUrl(settings.sharedServerUrl || process.env.GROKBOT_SHARED_URL || 'http://127.0.0.1:3060');
-  } catch { workspaceRoot = ''; sharedServerUrl = normalizeServerUrl(process.env.GROKBOT_SHARED_URL || 'http://127.0.0.1:3060'); }
+    sharedServerUrl = normalizeServerUrl(settings.sharedServerUrl || process.env.STELLASMARTBOT_SHARED_URL || process.env.GROKBOT_SHARED_URL || DEFAULT_SHARED_SERVER_URL);
+  } catch { workspaceRoot = ''; sharedServerUrl = normalizeServerUrl(process.env.STELLASMARTBOT_SHARED_URL || process.env.GROKBOT_SHARED_URL || DEFAULT_SHARED_SERVER_URL); }
 }
 let sharedServerUrl = '';
 function normalizeServerUrl(value) {
@@ -40,16 +52,6 @@ function stopServer() {
   if (!serverProcess) return;
   serverProcess.kill();
   serverProcess = null;
-}
-function availablePort() {
-  return new Promise((resolve, reject) => {
-    const probe = net.createServer();
-    probe.once('error', reject);
-    probe.listen(0, '127.0.0.1', () => {
-      const address = probe.address();
-      probe.close(error => error ? reject(error) : resolve(address.port));
-    });
-  });
 }
 async function waitForServer() {
   const address = 'http://127.0.0.1:' + port + '/api/health';
@@ -73,7 +75,7 @@ async function sharedServerIsAvailable() {
 async function startServer() {
   stopServer();
   serverError = '';
-  port = await availablePort();
+  port = 3060;
   // Packaged builds deliberately keep the service payload as real files under
   // Resources/app (not app.asar). A child process needs a real cwd; app.asar
   // is a file from macOS's perspective and causes spawn ENOTDIR.
@@ -91,8 +93,8 @@ async function startServer() {
   child.on('error', error => { if (serverProcess === child) serverError = error.message; });
   child.on('exit', code => { if (serverProcess === child) { serverError = serverError || '内嵌服务退出（代码 ' + code + '）。详情见 ' + logFile; serverProcess = null; } });
   await waitForServer();
-  serverUrl = 'http://127.0.0.1:' + port;
-  serverMode = 'embedded';
+  serverUrl = DEFAULT_SHARED_SERVER_URL;
+  serverMode = 'shared';
 }
 async function connectOrStartServer() {
   stopServer();
@@ -101,12 +103,15 @@ async function connectOrStartServer() {
     serverMode = 'shared';
     return;
   }
+  if (sharedServerUrl !== DEFAULT_SHARED_SERVER_URL) {
+    throw new Error('配置的共享服务不可访问：' + sharedServerUrl + '。为保持 Web 与 Mac 端使用同一套记忆，桌面端不会另行创建独立数据库。');
+  }
   await startServer();
 }
 function createWindow() {
   windowRef = new BrowserWindow({
     width: 1440, height: 940, minWidth: 980, minHeight: 680,
-    title: 'GrokBot Desktop',
+    title: 'StellaSmartBot',
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true }
   });
   windowRef.loadURL(serverUrl).catch(showStartupFailure);
@@ -114,11 +119,11 @@ function createWindow() {
 function showStartupFailure(error) {
   const logFile = path.join(app.getPath('userData'), 'desktop-server.log');
   const message = (error && error.message) || serverError || '未知启动错误';
-  const html = '<!doctype html><meta charset="utf-8"><style>body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;padding:48px;background:#17171b;color:#f5f5f7;line-height:1.55}code{display:block;white-space:pre-wrap;background:#25252b;padding:16px;border-radius:10px;color:#ffb4ab}</style><h1>GrokBot Desktop 未能启动</h1><p>本地服务没有成功打开，因此没有加载工作台。</p><code>' + String(message).replace(/[&<>]/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[char])) + '</code><p>日志位置：<br><code>' + logFile + '</code></p><p>修复后关闭并重新打开应用。</p>';
+  const html = '<!doctype html><meta charset="utf-8"><style>body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;padding:48px;background:#17171b;color:#f5f5f7;line-height:1.55}code{display:block;white-space:pre-wrap;background:#25252b;padding:16px;border-radius:10px;color:#ffb4ab}</style><h1>StellaSmartBot 无法启动</h1><p>本地服务没有成功打开，因此没有加载工作台。</p><code>' + String(message).replace(/[&<>]/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[char])) + '</code><p>日志位置：<br><code>' + logFile + '</code></p><p>修复后关闭并重新打开应用。</p>';
   windowRef?.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
 }
 async function chooseWorkspace() {
-  const result = await dialog.showOpenDialog(windowRef, { title: '选择 GrokBot 工作目录', properties: ['openDirectory', 'createDirectory', 'promptToCreate'] });
+  const result = await dialog.showOpenDialog(windowRef, { title: '选择 StellaSmartBot 工作目录', properties: ['openDirectory', 'createDirectory', 'promptToCreate'] });
   if (result.canceled || !result.filePaths[0]) return { canceled: true, root: workspaceRoot };
   const root = normalizeRoot(result.filePaths[0]);
   saveWorkspace(root);

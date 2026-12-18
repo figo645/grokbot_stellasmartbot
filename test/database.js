@@ -23,6 +23,23 @@ database.replaceState({
   active: 'bot-two', settings: { model: 'test-model', apiKey: 'must-not-persist' }, onboarded: true
 });
 const restored = database.readState();
+const summaryHash = require('node:crypto').createHash('sha256').update(JSON.stringify([{ role: 'user', content: '旧话题' }])).digest('hex');
+database.saveConversationSummary({ botId: 'bot-one', coveredCount: 1, sourceHash: summaryHash, summary: '旧话题摘要。' });
+assert.equal(database.getConversationSummary('bot-one').coveredCount, 1, 'conversation summary and source range persist in runtime SQLite');
+assert.equal(database.getConversationSummary('bot-two'), null, 'conversation summaries are isolated per Bot');
+assert.equal(database.getBotConversation('bot-one').messages[0].content, 'Persist me', 'a Bot can load its own saved conversation history for a direct consultation');
+assert.equal(database.getBotConversation('bot-two').messages.length, 0, 'conversation history lookup is scoped to exactly one Bot');
+assert.equal(database.getBotConversation('bot-one').summary.summary, '旧话题摘要。', 'the Bot receives its own continuity summary when consulted');
+assert.equal(database.getBotConversation('missing-bot'), null, 'archived or unknown Bots cannot load conversation context');
+database.createAnnualReport('annual-test', 2026, 'bot-one');
+assert.equal(database.getAnnualReport('annual-test').status, 'generating');
+database.updateAnnualReport('annual-test', 'completed', '完成', { title: '年度寄语' });
+assert.equal(database.getAnnualReport('annual-test').data.title, '年度寄语');
+database.updateAnnualReport('annual-test', 'generating', '正在撰写', null, null, { workers: ['bot-1'], discussion: [{ name: 'Lucy', text: '先从日常观察开始。' }] });
+assert.deepEqual(database.getAnnualReport('annual-test').workers, ['bot-1']);
+assert.equal(database.listAnnualReports()[0].discussion[0].text, '先从日常观察开始。');
+assert.equal(database.listAnnualReports()[0].id, 'annual-test');
+assert.equal(database.getAnnualReport('missing'), null);
 assert.equal(restored.state.bots.length, 2);
 assert.equal(restored.state.bots[0].messages[0].content, 'Persist me');
 assert.equal(restored.state.bots[0].genderPresentation, 'female');
@@ -104,7 +121,9 @@ const continuityRecall = database.searchBotMemories('bot-one', '今天天气怎�
 assert.ok(continuityRecall.some(memory => memory.id === relationshipMemory.id), 'rapport persists across unrelated topics');
 assert.ok(continuityRecall.some(memory => memory.category === 'voice'), 'voice persists across unrelated topics');
 assert.ok(!continuityRecall.some(memory => memory.botId === 'bot-two'), 'continuity memories never cross Bot boundaries');
-assert.equal(database.clearBotMemories('bot-one'), 2, 'a Bot memory collection can be cleared');
+const workMemory = database.createBotMemory({ botId: 'bot-one', category: 'work-history', content: '上周我们讨论过经销商获客与广告素材的方案。' });
+assert.ok(database.searchBotMemories('bot-one', '你还记得我们之前聊过什么吗', 8).some(memory => memory.id === workMemory.id), 'recall questions include recent work and context memories');
+assert.equal(database.clearBotMemories('bot-one'), 3, 'a Bot memory collection can be cleared');
 assert.equal(database.listBotMemories('bot-one').length, 0);
 
 const now = Date.now();

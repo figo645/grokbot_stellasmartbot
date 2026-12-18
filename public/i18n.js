@@ -2,7 +2,7 @@
   'use strict';
 
   const zh = {
-    'GrokBot — unofficial open-source clone': 'GrokBot — 非官方开源版本',
+    'StellaSmartBot': 'StellaSmartBot',
     'Search': '搜索', 'New Bot': '新建机器人', 'Bots': '机器人', 'Memory': '记忆', 'Knowledge': '知识库', 'Teams': '小队', 'Manage': '管理',
     'You': '我', 'Local': '本地', 'Working directory': '工作目录', 'Choose folder': '选择文件夹', 'Choose working directory': '选择工作目录', 'Connect apps': '连接应用', 'Not part of this clone': '当前版本暂不支持',
     'Light mode': '浅色模式', 'Dark mode': '深色模式', 'Sidebar': '侧边栏', 'Idle': '空闲', 'Working': '工作中',
@@ -11,6 +11,9 @@
     'You\'re in control': '由你控制', 'The server runs these tasks on schedule. The server must remain online and have an API key configured.': '定时任务由服务端执行。执行期间服务必须保持运行，并配置好 API Key。',
     'Create Routine': '创建定时任务', 'Drop files to attach': '拖放文件以添加附件', 'Attach': '添加附件',
     'Loop in another Bot': '邀请其他机器人协作', 'Send': '发送', 'Stop': '停止',
+    'Hold to talk': '按住说话', 'Recording… click again to finish': '正在录音… 再次点击结束',
+    'Transcribing speech…': '正在识别语音…', 'Recognized:': '识别结果：',
+    'Voice replies off': '关闭语音回答', 'Voice replies on': '开启语音回答',
     'Attach up to 10 files (15 MB each): PDF, DOCX, PPTX, Excel, images, or text. Files are read locally in your browser. · Bots can make mistakes.': '最多添加 10 个文件（每个 15 MB）：PDF、Word、PPT、Excel、图片或文本。文件仅在浏览器本地读取。· 机器人可能出错。',
     'Introducing Primary Bot': '认识你的主机器人', 'Primary Bot does work proactively. It is your go-to for everyday tasks, unblocks your work, and checks in when it needs your help.': '主机器人会主动处理日常任务、协助推进工作，并在需要你帮助时与你确认。',
     'Use an existing Bot': '使用已有机器人', 'Create Primary Bot': '创建主机器人', 'Create Primary Bot': '创建主机器人',
@@ -86,6 +89,11 @@
   };
 
   const en = Object.fromEntries(Object.keys(zh).map(key => [zh[key], key]));
+  en['正在录音… 再次点击结束'] = 'Recording… click again to finish';
+  en['正在识别语音…'] = 'Transcribing speech…';
+  en['识别结果：'] = 'Recognized:';
+  en['关闭语音回答'] = 'Voice replies off';
+  en['开启语音回答'] = 'Voice replies on';
   let locale = 'zh-CN';
   const sourceText = new WeakMap();
   const sourceAttributes = new WeakMap();

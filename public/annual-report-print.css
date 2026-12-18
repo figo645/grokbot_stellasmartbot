@@ -1,0 +1,7 @@
+@media print {
+  .report-toolbar, #fireworks { display: none !important; }
+  main { max-width: none; padding: 0 18mm; }
+  .hero { padding-top: 12mm; }
+  .section, .letter, .ability, .discussion { break-inside: avoid; }
+  a { color: #000; text-decoration: none; }
+}

@@ -55,10 +55,12 @@
     window.serverState = state;
     window.sessionApiKey = sessionStorage.getItem('gb:apiKey') || '';
     const app = document.createElement('script');
-    app.src = '/app.js';
+    // Avoid a stale cached frontend after a server-side bug fix. The server
+    // remains the source of truth; this only versions the static script URL.
+    app.src = '/app.js?v=' + encodeURIComponent(Date.now().toString(36));
     document.body.appendChild(app);
   } catch (error) {
-    toast.textContent = 'Could not load server data: ' + error.message + '. Check that GrokBot is running, then refresh.';
+    toast.textContent = 'Could not load server data: ' + error.message + '. Check that StellaSmartBot is running, then refresh.';
     toast.classList.remove('hidden');
   }
 })();

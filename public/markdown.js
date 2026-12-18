@@ -1,5 +1,5 @@
 /**
- * GrokBot markdown renderer — dependency-free, XSS-safe (escapes first), and
+ * StellaSmartBot markdown renderer — dependency-free, XSS-safe (escapes first), and
  * good enough for LLM output: fenced code, inline code, headings, lists
  * (nested), blockquotes, tables, links/images, bold/italic/strikethrough.
  */
@@ -20,10 +20,10 @@
     s = s.replace(/`([^`\n]+)`/g, function (m, c) {
       return '<code class="ic">' + c + '</code>';
     });
-    s = s.replace(/!\[([^\]]*)\]\((https?:[^\s)]+)\)/g, function (m, alt, url) {
+    s = s.replace(/!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/g, function (m, alt, url) {
       return '<img src="' + url + '" alt="' + alt + '" loading="lazy">';
     });
-    s = s.replace(/\[([^\]]+)\]\((https?:[^\s)]+)\)/g, function (m, t, url) {
+    s = s.replace(/\[([^\]]+)\]\(((?:https?:\/\/|\/(?!\/))[^\s)]+)\)/g, function (m, t, url) {
       return '<a href="' + url + '" target="_blank" rel="noopener">' + t + '</a>';
     });
     s = s.replace(/(^|[\s(])((?:https?:\/\/)[^\s<)]+)/g, function (m, pre, url) {

@@ -71,6 +71,10 @@ runtime.exec(`
   CREATE TABLE IF NOT EXISTS messages (
     bot_id TEXT NOT NULL, position INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY (bot_id, position)
   );
+  CREATE TABLE IF NOT EXISTS conversation_summaries (
+    bot_id TEXT PRIMARY KEY, covered_count INTEGER NOT NULL, source_hash TEXT NOT NULL,
+    summary TEXT NOT NULL, updated_at INTEGER NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS routine_runtime (
     routine_id TEXT PRIMARY KEY, definition_version INTEGER NOT NULL, next_run_at INTEGER, last_run_at INTEGER,
     last_status TEXT, last_error TEXT, last_result TEXT
@@ -102,7 +106,17 @@ runtime.exec(`
     result TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, completed_at INTEGER
   );
   CREATE INDEX IF NOT EXISTS bot_tasks_assignee_idx ON bot_tasks(assigned_bot_id,status,updated_at DESC);
+  CREATE TABLE IF NOT EXISTS annual_reports (
+    id TEXT PRIMARY KEY, year INTEGER NOT NULL, director_id TEXT NOT NULL,
+    status TEXT NOT NULL, progress TEXT NOT NULL, data TEXT, error TEXT, workers TEXT NOT NULL DEFAULT '[]', discussion TEXT NOT NULL DEFAULT '[]', checkpoint TEXT NOT NULL DEFAULT '{}', source_data TEXT,
+    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+  );
 `);
+const annualReportColumns = new Set(runtime.prepare('PRAGMA table_info(annual_reports)').all().map(column => column.name));
+if (!annualReportColumns.has('workers')) runtime.exec("ALTER TABLE annual_reports ADD COLUMN workers TEXT NOT NULL DEFAULT '[]'");
+if (!annualReportColumns.has('discussion')) runtime.exec("ALTER TABLE annual_reports ADD COLUMN discussion TEXT NOT NULL DEFAULT '[]'");
+if (!annualReportColumns.has('checkpoint')) runtime.exec("ALTER TABLE annual_reports ADD COLUMN checkpoint TEXT NOT NULL DEFAULT '{}'");
+if (!annualReportColumns.has('source_data')) runtime.exec('ALTER TABLE annual_reports ADD COLUMN source_data TEXT');
 
 function recordSchemaVersion(db, version, name) {
   return db.prepare('INSERT OR IGNORE INTO schema_migrations(version,name,applied_at) VALUES(?,?,?)').run(version, name, Date.now()).changes > 0;
@@ -120,6 +134,10 @@ function normalizeTraits(value) {
 }
 recordSchemaVersion(runtime, 1, 'runtime-history-and-scheduler');
 recordSchemaVersion(runtime, 2, 'per-bot-long-term-memory');
+recordSchemaVersion(runtime, 6, 'annual-team-reports');
+recordSchemaVersion(runtime, 7, 'annual-report-live-discussion');
+recordSchemaVersion(runtime, 8, 'conversation-context-summaries');
+runtime.prepare("UPDATE annual_reports SET status='paused',progress='服务重启后已暂停，可继续共创。',error=NULL,workers='[]',updated_at=? WHERE status='generating'").run(Date.now());
 recordSchemaVersion(runtime, 3, 'bot-presence-and-rapport-state');
 recordSchemaVersion(runtime, 4, 'bot-to-bot-work-items');
 if (recordSchemaVersion(runtime, 5, 'bot-heart-count-starts-at-zero')) {
@@ -515,6 +533,7 @@ function normalizeMemory(memory) {
 
 const BOT_MEMORY_CATEGORIES = ['work-history', 'voice', 'rapport', 'context'];
 const BOT_MEMORY_SENSITIVE = /(password|passcode|api.?key|secret|token|credit.?card|\bssn\b|密码|口令|密钥|信用卡|身份证号)/i;
+const MEMORY_RECALL_REQUEST = /(?:还记得|记得我|之前.*(?:说|聊|讲|提)|我们.*(?:之前|聊过)|回忆|remember|recall|what did (?:i|we) say)/i;
 const botMemoryDuplicateStmt = runtime.prepare('SELECT id,created_at FROM bot_memories WHERE bot_id=? AND lower(trim(content))=lower(trim(?)) LIMIT 1');
 const botMemoryInsertStmt = runtime.prepare(`INSERT INTO bot_memories(id,bot_id,category,content,source,created_at,updated_at)
   VALUES(@id,@botId,@category,@content,@source,@now,@now)`);
@@ -562,9 +581,12 @@ function searchBotMemories(botId, query, limit = 8) {
   // deliberately recalled even for a new topic, but remain strictly scoped to
   // this botId and never displace directly relevant work/context memories.
   const relevant = ranked.filter(row => row.score > 0)
-    .sort((a, b) => b.score - a.score || b.updatedAt - a.updatedAt);
+    .sort((a, b) => b.score - a.score || b.updated_at - a.updated_at);
   const continuity = ranked.filter(row => row.category === 'rapport' || row.category === 'voice')
-    .sort((a, b) => b.updatedAt - a.updatedAt);
+    .sort((a, b) => b.updated_at - a.updated_at);
+  const recentContext = MEMORY_RECALL_REQUEST.test(String(query || ''))
+    ? ranked.filter(row => row.category === 'work-history' || row.category === 'context').sort((a, b) => b.updated_at - a.updated_at)
+    : [];
   const selected = [];
   for (const row of relevant) {
     if (selected.length >= maximum) break;
@@ -575,6 +597,10 @@ function searchBotMemories(botId, query, limit = 8) {
     if (selected.length >= maximum || selected.some(item => item.id === row.id)) continue;
     selected.push(row);
     if (selected.filter(item => item.category === 'rapport' || item.category === 'voice').length >= Math.min(2, maximum)) break;
+  }
+  for (const row of recentContext) {
+    if (selected.length >= maximum || selected.some(item => item.id === row.id)) continue;
+    selected.push(row);
   }
   return selected.slice(0, maximum);
 }
@@ -701,8 +727,38 @@ const listRevisionsStmt = master.prepare(`SELECT revision_id AS revisionId,entit
   FROM master_revisions WHERE (? IS NULL OR entity_type=?) AND (? IS NULL OR entity_id=?) ORDER BY revision_id DESC LIMIT ?`);
 
 module.exports = {
+  createAnnualReport: (id, year, directorId, source = {}) => runtime.prepare("INSERT INTO annual_reports(id,year,director_id,status,progress,created_at,updated_at,source_data) VALUES(?,?,?,'generating','正在召集机器人小队',?,?,?)").run(id, year, directorId, Date.now(), Date.now(), JSON.stringify(source)),
+  updateAnnualReport: (id, status, progress, data = null, error = null, activity = {}) => runtime.prepare('UPDATE annual_reports SET status=?,progress=?,data=?,error=?,workers=?,discussion=?,checkpoint=?,updated_at=? WHERE id=?').run(status, progress, data ? JSON.stringify(data) : null, error, JSON.stringify(activity.workers || []), JSON.stringify(activity.discussion || []), JSON.stringify(activity.checkpoint || {}), Date.now(), id),
+  getAnnualReport: (id, includeSource = false) => {
+    const row = runtime.prepare('SELECT * FROM annual_reports WHERE id=?').get(id);
+    if (!row) return null;
+    const result = { id: row.id, year: row.year, director_id: row.director_id, status: row.status, progress: row.progress, data: row.data ? JSON.parse(row.data) : null, error: row.error, workers: JSON.parse(row.workers || '[]'), discussion: JSON.parse(row.discussion || '[]'), created_at: row.created_at, updated_at: row.updated_at };
+    if (includeSource) { result.checkpoint = JSON.parse(row.checkpoint || '{}'); result.source = row.source_data ? JSON.parse(row.source_data) : null; }
+    return result;
+  },
+  listAnnualReports: () => runtime.prepare("SELECT id,year,director_id,status,progress,error,created_at,workers,discussion FROM annual_reports ORDER BY created_at DESC LIMIT 100").all().map(row => ({ ...row, workers: JSON.parse(row.workers || '[]'), discussion: JSON.parse(row.discussion || '[]') })),
   readState,
   replaceState,
+  getConversationSummary: botId => {
+    const row = runtime.prepare('SELECT bot_id AS botId,covered_count AS coveredCount,source_hash AS sourceHash,summary,updated_at AS updatedAt FROM conversation_summaries WHERE bot_id=?').get(botId);
+    return row || null;
+  },
+  getBotConversation: botId => {
+    if (typeof botId !== 'string' || !master.prepare('SELECT 1 FROM bots WHERE id=? AND archived_at IS NULL').get(botId)) return null;
+    return {
+      botId,
+      messages: runtime.prepare('SELECT data FROM messages WHERE bot_id=? ORDER BY position').all(botId).map(row => JSON.parse(row.data)),
+      summary: runtime.prepare('SELECT bot_id AS botId,covered_count AS coveredCount,source_hash AS sourceHash,summary,updated_at AS updatedAt FROM conversation_summaries WHERE bot_id=?').get(botId) || null
+    };
+  },
+  saveConversationSummary: ({ botId, coveredCount, sourceHash, summary }) => {
+    if (typeof botId !== 'string' || !botId || !Number.isInteger(coveredCount) || coveredCount < 0 || typeof sourceHash !== 'string' || !/^[a-f0-9]{64}$/.test(sourceHash) || typeof summary !== 'string' || !summary.trim() || summary.length > 30000) throw new Error('Invalid conversation summary');
+    const now = Date.now();
+    runtime.prepare(`INSERT INTO conversation_summaries(bot_id,covered_count,source_hash,summary,updated_at) VALUES(?,?,?,?,?)
+      ON CONFLICT(bot_id) DO UPDATE SET covered_count=excluded.covered_count,source_hash=excluded.source_hash,summary=excluded.summary,updated_at=excluded.updated_at`)
+      .run(botId, coveredCount, sourceHash, summary.trim(), now);
+    return { botId, coveredCount, sourceHash, summary: summary.trim(), updatedAt: now };
+  },
   listTeams,
   saveTeam,
   archiveTeam,

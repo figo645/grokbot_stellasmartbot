@@ -1,5 +1,5 @@
 {
-  "name": "grokbot",
+  "name": "stellasmartbot",
   "version": "1.0.0",
   "description": "Open-source 1:1 Grok (grok.com) clone — streaming chat, Think, DeepSearch, image generation. BYOK, works with any OpenAI-compatible API.",
   "main": "desktop/main.js",
@@ -8,7 +8,7 @@
     "dev": "node server.js",
     "desktop": "electron .",
     "package:mac": "electron-builder --mac dmg",
-    "test": "node test/database.js && node test/scheduler.js && node test/task-intent.js && node test/collaboration.js && node test/document-processing.js && node test/workspace-policy.js && node test/command-policy.js"
+    "test": "node test/database.js && node test/context-manager.js && node test/scheduler.js && node test/task-intent.js && node test/collaboration.js && node test/document-processing.js && node test/workspace-policy.js && node test/command-policy.js && node test/voice-service.js && node test/annual-report.js && node test/annual-report-api.js && node test/annual-report-launch.js && node test/markdown.js"
   },
   "engines": {
     "node": ">=18"
@@ -25,8 +25,8 @@
   ],
   "license": "MIT",
   "build": {
-    "appId": "com.grokbot.desktop",
-    "productName": "GrokBot",
+    "appId": "com.stellasmartbot.desktop",
+    "productName": "StellaSmartBot",
     "asar": false,
     "mac": {
       "target": [
@@ -37,16 +37,19 @@
     "files": [
       "**/*",
       "!data/**",
-      "!.env",
+      "!.env*",
       "!test/**"
     ]
   },
   "dependencies": {
     "better-sqlite3": "^13.2.0",
+    "docx": "^9.17.0",
     "express": "^4.21.2",
     "jszip": "^3.10.2",
     "mammoth": "^1.13.1",
     "pdfjs-dist": "^6.5.438",
+    "pptxgenjs": "^4.0.1",
+    "ws": "^8.23.2",
     "xlsx": "^0.18.5"
   },
   "devDependencies": {

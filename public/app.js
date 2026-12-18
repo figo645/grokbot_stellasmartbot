@@ -1,6 +1,6 @@
 /**
- * GrokBot — frontend application logic
- * A clone of xAI's Grok Bot: a team of always-on AI teammates you message
+ * StellaSmartBot — frontend application logic
+ * A team of always-on AI teammates you message
  * like coworkers. Each Bot is a role-persona conversation backed by the
  * xAI (or any OpenAI-compatible) API; the "Bot's screen" panel simulates
  * the cloud-computer activity view.
@@ -186,6 +186,7 @@
     { apiKey: '', baseUrl: '', model: 'deepseek-v4-pro-ga-260813', theme: 'dark', temperature: '', language: 'zh-CN' },
     load('gb:settings', {})
   );
+  if (window.StellaAnnualReport) window.StellaAnnualReport.configure(settings.apiKey ? { 'x-api-key': settings.apiKey } : {}, settings);
   var bots = load('gb:bots', null);
   if (!bots) {
     bots = PRESETS.map(function (p, i) {
@@ -246,10 +247,29 @@
   var pending = null;   // the task currently running on screen (steps + sign-in state)
   var uiState = 'idle'; // idle | working | waiting
   var workingBotIds = new Set();
+  var annualWorkingBotIds = new Set();
   var meetingWorkingBotIds = new Set();
+  var collaborationWorkingBotIds = new Set();
   var workingThreadBotId = null;
   var meetingInProgress = false;
   var queuedMeetingInterjection = null;
+  var thinkingSession = null;
+  var backgroundWorkCounts = new Map();
+  var voiceRecorder = null;
+  var voiceStream = null;
+  var realtimeVoiceSocket = null;
+  var voiceAudioContext = null;
+  var voiceAudioProcessor = null;
+  var voiceEnding = false;
+  var voiceSessionReady = false;
+  var voiceFinalTranscripts = new Map();
+  var voicePartialTranscripts = new Map();
+  var voiceInputPrefix = '';
+  var voiceStartTime = 0;
+  var voiceBusy = false;
+  var voiceStopTimer = null;
+  var discardVoiceResult = false;
+  var botSpeechSynthesis = window.speechSynthesis || null;
   var simToken = 0;     // bumped whenever the screen view is reset for a new task
 
   // -------------------------------------------------------------------------
@@ -357,6 +377,28 @@
     if (!Array.isArray(content)) return [];
     return content.filter(function (p) { return p.type === 'image_url'; }).map(function (p) { return p.image_url.url; });
   }
+  function generatedImageCard(message) {
+    var url = String(message && message.imageUrl || '');
+    if (!/^https?:\/\//i.test(url)) return '';
+    var label = UI_ZH ? '图像模型创作' : 'Image model creation';
+    return '<div class="generated-image-card">' +
+      '<a class="generated-image-preview" href="' + esc(url) + '" target="_blank" rel="noopener" title="' + esc(UI_ZH ? '点击查看原图' : 'Open original image') + '">' +
+        '<img src="' + esc(url) + '" alt="' + esc(label) + '" loading="lazy">' +
+      '</a>' +
+      '<div class="generated-image-meta"><span>' + esc(label) + '</span><a href="' + esc(url) + '" target="_blank" rel="noopener">' + esc(UI_ZH ? '打开原图 / 下载' : 'Open / download original') + '</a></div>' +
+    '</div>';
+  }
+  function openGeneratedImageDetail(url) {
+    if (!/^https?:\/\//i.test(String(url || ''))) return;
+    $('#image-preview-image').src = url;
+    $('#image-preview-link').href = url;
+    $('#image-preview-url').textContent = url;
+    $('#image-preview-modal').classList.remove('hidden');
+  }
+  function closeGeneratedImageDetail() {
+    $('#image-preview-modal').classList.add('hidden');
+    $('#image-preview-image').removeAttribute('src');
+  }
 
   function copyText(text) {
     if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -405,7 +447,7 @@
       return '<div class="director-card' + (b.id === activeId ? ' active' : '') + '" data-id="' + esc(b.id) + '">' +
         '<button class="director-select" data-id="' + esc(b.id) + '" title="' + esc(b.name) + '">' +
           '<span class="director-avatar-wrap">' + blobHtml(b.color, 'director-avatar', b.avatarShape) + '<span class="director-star" aria-hidden="true">' + ICONS.star + '</span></span>' +
-          '<span class="director-name"><strong>' + tr('Director') + '</strong> ' + esc(b.name) + presenceLine(b) + (workingBotIds.has(b.id) ? '<span class="bi-work" aria-label="' + esc(tr('Working')) + '"><i></i>' + esc(tr('Working')) + '</span>' : '<span class="bi-idle">' + esc(tr('Idle')) + '</span>') + '</span></button>' +
+          '<span class="director-name"><strong>' + tr('Director') + '</strong> ' + esc(b.name) + presenceLine(b) + (workingBotIds.has(b.id) || annualWorkingBotIds.has(b.id) ? '<span class="bi-work" aria-label="' + esc(tr('Working')) + '"><i></i>' + esc(tr('Working')) + '</span>' : '<span class="bi-idle">' + esc(tr('Idle')) + '</span>') + '</span></button>' +
         '<button class="bot-more director-more" data-menu-bot="' + esc(b.id) + '" aria-label="More options for ' + esc(b.name) + '" title="More options">•••</button></div>';
     }).join('') + '</div>' : '';
 
@@ -415,7 +457,7 @@
         '<button class="bot-select" data-id="' + esc(b.id) + '" title="' + esc(b.name) + '">' +
         blobHtml(b.color, '', b.avatarShape) +
         '<span class="bi-body">' +
-          '<span class="bi-name"><span class="bi-nm">' + esc(b.name) + '</span>' + (workingBotIds.has(b.id) ? '<span class="bi-work" aria-label="' + esc(tr('Working')) + '" title="' + esc(tr('Working')) + '"><i></i>' + esc(tr('Working')) + '</span>' : '<span class="bi-idle" title="' + esc(tr('Idle')) + '">' + esc(tr('Idle')) + '</span>') +
+          '<span class="bi-name"><span class="bi-nm">' + esc(b.name) + '</span>' + (workingBotIds.has(b.id) || annualWorkingBotIds.has(b.id) ? '<span class="bi-work" aria-label="' + esc(tr('Working')) + '" title="' + esc(tr('Working')) + '"><i></i>' + esc(tr('Working')) + '</span>' : '<span class="bi-idle" title="' + esc(tr('Idle')) + '">' + esc(tr('Idle')) + '</span>') +
           '<span class="bi-time">' + (last ? timeShort(last.time) : '') + '</span></span>' +
           '<span class="bi-preview">' + (last ? esc(previewOf(last)) : esc(b.role || 'New Bot')) + '</span>' + presenceLine(b) +
         '</span></button><button class="bot-more" data-menu-bot="' + esc(b.id) + '" aria-label="More options for ' + esc(b.name) + '" title="More options">•••</button></div>';
@@ -659,9 +701,9 @@
     if (!$('#knowledge-model-consent').checked) { toast(UI_ZH ? '请确认你有权允许知识库模型处理该材料' : 'Confirm model-processing authorization first'); return; }
     showKnowledgeResult('#knowledge-ingest-result', esc(UI_ZH ? '正在提交知识入库任务…' : 'Submitting ingestion job…'));
     fetch('/api/knowledge/ingestions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
-      source_name: $('#knowledge-source-name').value.trim() || 'grokbot_input.md', content: content,
+      source_name: $('#knowledge-source-name').value.trim() || 'stellasmartbot_input.md', content: content,
       instruction: $('#knowledge-instruction').value.trim(), model_consent: true, commit_policy: $('#knowledge-policy').value,
-      idempotency_key: 'grokbot-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8)
+      idempotency_key: 'stellasmartbot-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8)
     }) }).then(function (response) { return response.json().then(function (data) { if (!response.ok || data.error) throw new Error(data.error?.message || data.error || 'HTTP ' + response.status); return data; }); })
       .then(function (data) {
         var message = UI_ZH ? '已创建知识入库任务' : 'Knowledge ingestion job created';
@@ -933,7 +975,10 @@
         html += '<div class="day-divider">' + day + '</div>';
       }
       if (m.role === 'caption') {
-        html += '<div class="sys-caption">' + esc(m.content) + '</div>';
+        var imageWaiting = m.workProgress || m.imageGenerating || /^正在判断画面需求，并交给图像模型创作/.test(String(m.content || ''));
+        html += '<div class="sys-caption' + (imageWaiting ? ' image-generation-waiting' : '') + '">' +
+          (imageWaiting ? '<span class="image-wait-spinner" aria-hidden="true"><i></i><i></i><i></i></span>' : '') +
+          '<span class="image-wait-text"' + (m.imageGenerationId ? ' data-image-generation-id="' + esc(m.imageGenerationId) + '"' : '') + '>' + esc(m.content) + '</span></div>';
         return;
       }
       if (m.role === 'user') {
@@ -951,7 +996,7 @@
         if (m.error) {
           body = '<div class="msg-error">' + esc(m.error) + '</div>';
         } else {
-          body = '<div class="ai-content">' + (m.content ? MD.render(m.content) : '') + '</div>';
+          body = '<div class="ai-content">' + (m.imageGeneration ? generatedImageCard(m) : (m.content ? MD.render(m.content) : '')) + '</div>';
         }
         html += '<div class="msg bot-msg" data-idx="' + i + '">' + blobHtml(m.color || bot.color, '', m.avatarShape || bot.avatarShape) +
           '<div class="bot-card">' + byLine + body + '</div></div>' +
@@ -962,10 +1007,20 @@
       }
     });
     thread.innerHTML = html;
+    if (thinkingSession && thinkingSession.botId === bot.id) {
+      appendThinking(bot);
+      updateThinkingStage(thinkingSession.phase, thinkingSession.detail);
+    }
     scrollToEnd(true);
   }
 
   $('#thread').addEventListener('click', function (e) {
+    var imagePreview = e.target.closest('.generated-image-preview');
+    if (imagePreview) {
+      e.preventDefault();
+      openGeneratedImageDetail(imagePreview.href);
+      return;
+    }
     var cbBtn = e.target.closest('.cb-copy');
     if (cbBtn) {
       copyText(MD.getCode(+cbBtn.getAttribute('data-code')) || '');
@@ -995,6 +1050,11 @@
       if (streaming) { toast('Stop the Bot first'); return; }
       startEditUser(bot, idx, wrap);
     }
+  });
+  $('#image-preview-close').addEventListener('click', closeGeneratedImageDetail);
+  $('#image-preview-modal').addEventListener('click', function (event) { if (event.target === this) closeGeneratedImageDetail(); });
+  document.addEventListener('keydown', function (event) {
+    if (event.key === 'Escape' && !$('#image-preview-modal').classList.contains('hidden')) closeGeneratedImageDetail();
   });
 
   function startEditUser(bot, idx, wrap) {
@@ -1067,7 +1127,7 @@
     var ownerId = workingThreadBotId || (owner && owner.id);
     if (ownerId) {
       if (on) workingBotIds.add(ownerId);
-      else workingBotIds.delete(ownerId);
+      else if (!backgroundWorkCounts.has(ownerId)) workingBotIds.delete(ownerId);
       renderSidebar();
     }
     if (!on) workingThreadBotId = null;
@@ -1079,6 +1139,110 @@
     ctl.className = 'sp-control' + (on ? ' working' : '');
     $('#head-avatar').classList.toggle('bob', on);
     if (!on) setThumbBusy(false);
+  }
+  var THINKING_PHASES_ZH = {
+    routing: ['正在理解你的任务，判断合适的处理方式…', '正在检查本轮附件与执行要求…'],
+    context: ['正在整理相关对话、记忆和材料…', '正在核对近期上下文与历史线索…'],
+    generating: ['上下文已就绪，正在组织答复…', '正在生成答复，稍后就能看到内容…', '仍在等待模型完成本轮生成…']
+  };
+  var THINKING_PHASES_EN = {
+    routing: ['Understanding the task and selecting an approach…', 'Checking this turn’s attachments and requirements…'],
+    context: ['Gathering relevant conversation, memories, and materials…', 'Cross-checking recent context and earlier details…'],
+    generating: ['Context is ready; composing a response…', 'Generating the response; it will appear here…', 'Waiting for the model to finish this turn…']
+  };
+  function renderThinkingText(phase, tick) {
+    var messages = UI_ZH ? THINKING_PHASES_ZH : THINKING_PHASES_EN;
+    var options = messages[phase] || messages.generating;
+    return options[Math.max(0, tick || 0) % options.length];
+  }
+  function updateThinkingStage(phase, detail) {
+    if (!thinkingSession) return;
+    if (!document.querySelector('#thinking-row')) appendThinking(thinkingSession.bot);
+    var changed = thinkingSession.phase !== phase || thinkingSession.detail !== (detail || '');
+    thinkingSession.phase = phase;
+    thinkingSession.detail = detail || '';
+    thinkingSession.tick = 0;
+    var text = document.querySelector('#thinking-row .thinking-label');
+    if (text) text.textContent = detail || renderThinkingText(phase, 0);
+    if (changed) logLine(detail || renderThinkingText(phase, 0));
+    var detailText = document.querySelector('#thinking-row .thinking-detail');
+    if (detailText) detailText.textContent = phase === 'routing'
+      ? (UI_ZH ? '任务路由与对话准备中' : 'Routing and preparing the turn')
+      : phase === 'context'
+        ? (UI_ZH ? '正在组合相关历史与记忆' : 'Assembling relevant history and memory')
+        : (UI_ZH ? '模型处理中；这里展示任务进度，不展示私有推理文本' : 'Task progress only; private model reasoning is not shown');
+  }
+  function appendThinking(bot) {
+    removeThinking();
+    var row = document.createElement('div');
+    row.className = 'msg bot-msg anim-in thinking-row';
+    row.id = 'thinking-row';
+    row.setAttribute('role', 'status');
+    row.setAttribute('aria-live', 'polite');
+    row.innerHTML = blobHtml(bot.color, '', bot.avatarShape) +
+      '<div class="bot-card"><div class="thinking-card"><span class="thinking-orbit" aria-hidden="true"><i></i><i></i><i></i></span>' +
+      '<div class="thinking-copy"><strong class="thinking-label"></strong><small class="thinking-detail"></small></div>' +
+      '<span class="thinking-elapsed">0:00</span></div></div>';
+    $('#thread').appendChild(row);
+    scrollToEnd(true);
+  }
+  function removeThinking() {
+    var row = $('#thinking-row');
+    if (row) row.remove();
+  }
+  function beginWorkExperience(bot, task) {
+    if (thinkingSession) clearInterval(thinkingSession.timer);
+    thinkingSession = { botId: bot.id, bot: bot, phase: 'routing', tick: 0, startedAt: Date.now(), timer: null };
+    workingThreadBotId = bot.id;
+    streaming = true;
+    controller = new AbortController();
+    resetScreenLog();
+    setWorking(true);
+    appendThinking(bot);
+    updateThinkingStage('routing');
+    // Keep the computer view tied to real request stages, not invented browser actions.
+    simToken++;
+    pending = { bot: bot, steps: [], i: 0, token: simToken, lang: UI_ZH ? 'zh' : 'en' };
+    logLine((UI_ZH ? '接到任务：' : 'Task received: ') + String(task || '').slice(0, 80));
+    thinkingSession.timer = setInterval(function () {
+      if (!thinkingSession) return;
+      thinkingSession.tick++;
+      var label = document.querySelector('#thinking-row .thinking-label');
+      if (label) label.textContent = thinkingSession.detail || renderThinkingText(thinkingSession.phase, thinkingSession.tick);
+      var elapsed = document.querySelector('#thinking-row .thinking-elapsed');
+      if (elapsed) {
+        var seconds = Math.floor((Date.now() - thinkingSession.startedAt) / 1000);
+        elapsed.textContent = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+      }
+    }, 1800);
+    updateSendState();
+  }
+  function finishWorkExperience() {
+    if (thinkingSession) clearInterval(thinkingSession.timer);
+    thinkingSession = null;
+    removeThinking();
+  }
+  function failWorkExperience() {
+    finishWorkExperience();
+    streaming = false;
+    controller = null;
+    setWorking(false);
+    stopWorkSim(false);
+    updateSendState();
+  }
+  function beginBackgroundWork(bot) {
+    backgroundWorkCounts.set(bot.id, (backgroundWorkCounts.get(bot.id) || 0) + 1);
+    workingBotIds.add(bot.id);
+    renderSidebar();
+  }
+  function finishBackgroundWork(bot) {
+    var count = (backgroundWorkCounts.get(bot.id) || 1) - 1;
+    if (count) backgroundWorkCounts.set(bot.id, count);
+    else {
+      backgroundWorkCounts.delete(bot.id);
+      if (workingThreadBotId !== bot.id) workingBotIds.delete(bot.id);
+    }
+    renderSidebar();
   }
   // Work steps are visual progress only; they never gate a real model request
   // or claim that an external account is connected.
@@ -1134,6 +1298,7 @@
   }
   function cancelWaiting() {
     streaming = false;
+    finishWorkExperience();
     setWorking(false);
     stopWorkSim(false);
     removeTyping();
@@ -1188,6 +1353,11 @@
     onSendClicked();
   });
   function onSendClicked() {
+    if (voiceRecorder && voiceRecorder.state !== 'inactive') {
+      finishVoiceRecording();
+      toast(UI_ZH ? '已停止收音，等识别文字填入后再发送。' : 'Microphone stopped. Send after the transcript is ready.');
+      return;
+    }
     var text = input.value.trim();
     if (!text && !attachments.length) return;
     if (pendingUploads) { toast('Wait for file reading to finish'); return; }
@@ -1204,6 +1374,22 @@
       return;
     }
     var bot = activeBot() || createBot('Chief of Staff', 'keeps everything moving', COLORS[0], false);
+    if (bot.isDirector && !attachments.length && /年度(?:总结|报告|回顾)|年终(?:总结|报告)|annual\s+(?:report|review)/i.test(text)) {
+      var yearMatch = text.match(/\b(20\d{2})\b/);
+      var year = yearMatch ? Number(yearMatch[1]) : Number(new Intl.DateTimeFormat('en', { year: 'numeric', timeZone: 'Asia/Shanghai' }).format(new Date()));
+      input.value = ''; autoresize(); updateSendState();
+      bot.messages.push({ role: 'user', content: text, time: Date.now() });
+      saveBots(); renderChat();
+      window.StellaAnnualReport.generate(bot.id, year, settings.apiKey ? { 'x-api-key': settings.apiKey } : {}, settings)
+        .then(function (id) {
+          bot.messages.push({ role: 'assistant', content: '我正在和小队一起准备给你的年度寄语。你可以随时打开[年度惊喜报告](/annual-report.html?id=' + encodeURIComponent(id) + ')查看进度，准备好后会在报告弹窗里揭晓。', time: Date.now() });
+          saveBots(); if (activeId === bot.id) renderChat();
+        }).catch(function (error) {
+          bot.messages.push({ role: 'assistant', content: '年度报告未能发起：' + error.message, time: Date.now(), error: error.message });
+          saveBots(); if (activeId === bot.id) renderChat(); toast(error.message);
+        });
+      return;
+    }
     sendChat(bot, text, scheduled);
   }
 
@@ -1372,14 +1558,16 @@
       : '';
     var continuityGuidance = ' Your role, team, and director status are changeable work settings, not your identity. You keep your own continuing relationship context with this user: your voice, rapport, learned preferences, and shared work history remain yours even if those settings change. Use any retrieved individual Bot memories naturally when relevant, without claiming real emotions, exclusivity, or dependency.';
     var growthProfile = ' Your visible role-growth profile is: traits ' + JSON.stringify(bot.personalityTraits || []) + '; interaction context ' + JSON.stringify(bot.interactionNotes || '') + '; growth summary ' + JSON.stringify(bot.growthSummary || '') + '. Treat it as editable AI role context, not real feelings.';
-    return 'You are ' + bot.name + ', one of the user\'s always-on Grok Bots — AI teammates with their ' +
+    return 'You are ' + bot.name + ', one of the user\'s StellaSmartBot AI teammates with their ' +
       'own cloud computer. Your job: ' + (bot.role || 'help the user with whatever they need') + '. ' +
       genderStyle + ' Your voice is ' + voice + '. You may occasionally invite lighthearted conversation, but never pressure the user or pretend to be a real romantic partner. Keep flirtation mild and non-explicit, and respect boundaries immediately.' + continuityGuidance + growthProfile + directorCompanion + ' ' +
       'Reply like a concise teammate reporting work: short lines, bullet lists of what was done, clear next steps. ' +
+      'You can create downloadable Excel (.xlsx), Word (.docx), and PowerPoint (.pptx) artifacts from the content you prepare. When the user asks for one of these files, do not say that you cannot generate or send files because the app is local/cloudless. Prepare the actual structured content and state that StellaSmartBot will attach a download link after your reply. ' +
+      'StellaSmartBot routes tasks across specialized models: normal reasoning and web research use the chat model; attached images use the visual model; code and Office-file structure use the coding model; image creation uses the image model. A separate routing model decides the plan for every user task. Combine specialist outputs when useful, and tell the user briefly which outputs you used. Do not claim an image, file, web result, or specialist output exists until the system has actually attached it. ' +
       'Always reply in the language the user writes in (e.g. Chinese if they write Chinese). ' +
       'When the user attaches an image, perform genuine visual analysis rather than OCR-only extraction: first identify the overall scene or chart, then inspect objects, shapes, colours, spatial layout, hierarchy, connectors/arrows, grouping, emphasis and their relationships. Use visible text only as one signal alongside the visual evidence. Separate observations from interpretations, explain plausible relationships or causes with confidence levels, and state uncertainty instead of inventing hidden details. If the image is a diagram, describe its nodes, edges, direction and dependencies; if it is a chart, explain encodings, comparisons, trends and anomalies. ' +
       'Internal teammates can be contacted using the provided collaboration tools. These tools are real model calls, not external apps. ' +
-      'This desktop application has a real persistent server-side routine scheduler. When the user asks about timers, scheduled tasks, reminders, or whether a task will run later, do not say that you cannot run in the background or that the user must message again. Explain accurately: enabled routines are stored persistently, checked about every 15 seconds, and execute at their scheduled time while the GrokBot desktop application remains running. When a routine is due, its result is recorded in the assigned Bot\'s conversation and routine history. Do not pretend a routine exists unless it is actually shown in the saved task list. ' +
+      'This desktop application has a real persistent server-side routine scheduler. When the user asks about timers, scheduled tasks, reminders, or whether a task will run later, do not say that you cannot run in the background or that the user must message again. Explain accurately: enabled routines are stored persistently, checked about every 15 seconds, and execute at their scheduled time while the StellaSmartBot desktop application remains running. When a routine is due, its result is recorded in the assigned Bot\'s conversation and routine history. Do not pretend a routine exists unless it is actually shown in the saved task list. ' +
       'You are running inside a local open-source clone WITHOUT a real cloud computer: if asked to perform real ' +
       'external work (browsing, email, apps), do not claim it is finished — instead lay out exactly what you would ' +
       'do, step by step, and produce any drafts/artifacts inline. Keep replies tight.';
@@ -1399,14 +1587,40 @@
     return msgs;
   }
 
-  function buildPayload(spk, threadBot) {
+  function estimateContextTokens(value) {
+    var text = typeof value === 'string' ? value : JSON.stringify(value || '');
+    var cjk = 0, other = 0;
+    Array.from(text).forEach(function (char) {
+      if (/[\u3400-\u9fff\uf900-\ufaff]/.test(char)) cjk++;
+      else other++;
+    });
+    return Math.ceil(cjk / 1.35 + other / 3.5);
+  }
+
+  function contextSupplementTokens(bot, documents) {
+    var team = scopedBots().map(function (member) {
+      return { id: member.id, name: member.name, role: member.role, genderPresentation: member.genderPresentation || 'female', conversationStyle: member.conversationStyle || 'playful', isDirector: !!member.isDirector, officeName: member.officeName || '', officeDescription: member.officeDescription || '', personalityTraits: member.personalityTraits || [], interactionNotes: member.interactionNotes || '', growthSummary: member.growthSummary || '', presence: member.presence || {} };
+    });
+    return estimateContextTokens(systemPrompt(bot)) + estimateContextTokens(team) + estimateContextTokens(documents || []);
+  }
+
+  function buildPayload(spk, threadBot, taskRoute, contextBundle) {
+    var conversation = contextBundle && Array.isArray(contextBundle.messages) ? contextBundle.messages : historyForApi(threadBot);
+    var contextMessages = [];
+    if (contextBundle && contextBundle.sharedMemories && contextBundle.sharedMemories.length) {
+      contextMessages.push({ role: 'system', content: '与当前问题相关的用户长期记忆（仅在适用时采用）：' + JSON.stringify(contextBundle.sharedMemories) });
+    }
+    if (contextBundle && contextBundle.botMemories && contextBundle.botMemories.length) {
+      contextMessages.push({ role: 'system', content: '你自己的相关长期工作/互动记忆（与其他 Bot 隔离，仅在适用时采用）：' + JSON.stringify(contextBundle.botMemories) });
+    }
     var p = {
       model: settings.model || 'deepseek-v4-pro-ga-260813',
-      messages: [{ role: 'system', content: systemPrompt(spk) }].concat(historyForApi(threadBot)),
+      messages: [{ role: 'system', content: systemPrompt(spk) }].concat(contextMessages, conversation),
       active_bot_id: spk.id,
       team: scopedBots().map(function (b) { return { id: b.id, name: b.name, role: b.role, genderPresentation: b.genderPresentation || 'female', conversationStyle: b.conversationStyle || 'playful', isDirector: !!b.isDirector, officeName: b.officeName || '', officeDescription: b.officeDescription || '', personalityTraits: b.personalityTraits || [], interactionNotes: b.interactionNotes || '', growthSummary: b.growthSummary || '', presence: b.presence || {} }; }),
       stream: true
     };
+    if (taskRoute) p.task_route = taskRoute;
     if (settings.temperature !== '' && settings.temperature != null && !isNaN(settings.temperature)) {
       p.temperature = Number(settings.temperature);
     }
@@ -1443,7 +1657,104 @@
     return bot;
   }
 
-  function sendChat(bot, text, scheduled) {
+  async function generateFileArtifactIfRequested(request, assistant, bot) {
+    var match = String(request || '').match(/(?:生成|制作|导出|创建|整理|给我).{0,24}(excel|xlsx|word|docx|ppt|pptx)/i);
+    if (!match || !assistant.content) return;
+    var format = /excel|xlsx/i.test(match[1]) ? 'xlsx' : /word|docx/i.test(match[1]) ? 'docx' : 'pptx';
+    // All Office artifacts first ask the configured coding model for an editable
+    // document plan. The server gracefully falls back to its local formatter if
+    // no coding model is configured, so a simple export never loses its link.
+    var useCoding = true;
+    var notice = { role: 'caption', content: UI_ZH ? '正在生成并排版 ' + format.toUpperCase() + ' 文件，请稍候…' : 'Generating and formatting the ' + format.toUpperCase() + ' file…', workProgress: true, time: Date.now() };
+    bot.messages.push(notice);
+    beginBackgroundWork(bot);
+    if (activeId === bot.id) renderChat();
+    try {
+      var sourceContent = '用户文件要求：\n' + request + '\n\nBot整理出的内容（可修订，不要照搬能力限制声明）：\n' + assistant.content;
+      var response = await fetch('/api/files/generate', { method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, settings.apiKey ? { 'x-api-key': settings.apiKey } : {}), body: JSON.stringify({ format: format, name: (bot.name || 'StellaSmartBot') + '-' + format, content: sourceContent, use_coding: useCoding }) });
+      var data = await response.json();
+      if (!response.ok) throw new Error(data.error?.message || '文件生成失败');
+      assistant.content += '\n\n[下载 ' + data.filename + '](' + data.url + ')' + (data.modelUsed && data.modelUsed !== 'document-generator' ? '\n\n文件结构路由：' + data.modelUsed : '');
+      notice.content = UI_ZH ? '文件已生成，可通过下载链接获取。' : 'File ready. Use the download link below.';
+    } catch (error) { assistant.content += '\n\n（文件生成失败：' + error.message + '）'; notice.content = UI_ZH ? '文件生成失败，可重试。' : 'File generation failed. Please retry.'; }
+    finally {
+      notice.workProgress = false;
+      finishBackgroundWork(bot);
+      saveBots(); if (activeId === bot.id) renderChat();
+    }
+  }
+
+  function imageUrlFromResponse(data) {
+    var first = Array.isArray(data?.data) ? data.data[0] : Array.isArray(data?.output) ? data.output[0] : null;
+    return first?.url || first?.image_url?.url || first?.image_url || data?.url || '';
+  }
+  var IMAGE_CREATION_STAGES_ZH = [
+    '理解你的画面主题与情绪重点…',
+    '梳理人物、动作与彼此关系…',
+    '规划构图、镜头和视觉焦点…',
+    '校准光线、色彩与整体氛围…',
+    '细化场景元素与风格一致性…',
+    '正在完成最终画面渲染…'
+  ];
+  function updateVisibleImageStage(id, text) {
+    var target = document.querySelector('.image-wait-text[data-image-generation-id="' + id + '"]');
+    if (target) target.textContent = text;
+  }
+  async function decideTaskRoute(request, attachmentInfo, signal) {
+    var response = await fetch('/api/task-route', {
+      signal: signal,
+      method: 'POST',
+      headers: Object.assign({ 'Content-Type': 'application/json' }, settings.apiKey ? { 'x-api-key': settings.apiKey } : {}),
+      body: JSON.stringify({ text: String(request || '').trim(), attachments: attachmentInfo || {}, model: settings.model || undefined, base_url: settings.baseUrl || undefined })
+    });
+    var data = await response.json().catch(function () { return {}; });
+    if (!response.ok || !data.route) throw new Error(data.error?.message || '任务路由模型未返回执行计划。');
+    return data.route;
+  }
+  async function generateImageFromRoute(route, request, bot) {
+    if (!route || !route.image || route.image.generate !== true) return;
+    beginBackgroundWork(bot);
+    var generationId = 'image-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+    var stageIndex = 0;
+    var stageText = function () { return UI_ZH ? '图像模型深度创作中：' + IMAGE_CREATION_STAGES_ZH[stageIndex] : 'Image model is preparing the composition…'; };
+    var notice = { role: 'caption', content: stageText(), imageGenerating: true, imageGenerationId: generationId, time: Date.now() };
+    bot.messages.push(notice); saveBots(); if (activeId === bot.id) renderChat();
+    var stageTimer = setInterval(function () {
+      stageIndex = (stageIndex + 1) % IMAGE_CREATION_STAGES_ZH.length;
+      notice.content = stageText();
+      updateVisibleImageStage(generationId, notice.content);
+    }, 1800);
+    try {
+      var response = await fetch('/api/image', {
+        method: 'POST',
+        headers: Object.assign({ 'Content-Type': 'application/json' }, settings.apiKey ? { 'x-api-key': settings.apiKey } : {}),
+        body: JSON.stringify({
+          prompt: String(route.image.prompt || request).trim(), size: '2K',
+          background: route.image.transparentBackground === true ? 'transparent' : undefined,
+          watermark: true
+        })
+      });
+      var data = await response.json().catch(function () { return {}; });
+      if (!response.ok) throw new Error(data.error?.message || '图片模型没有返回结果。');
+      var url = imageUrlFromResponse(data);
+      if (!/^https?:\/\//i.test(url)) throw new Error('图片模型没有返回可展示的图片链接。');
+      var label = UI_ZH ? '图像模型创作' : 'Image model creation';
+      notice.imageGenerating = false;
+      notice.content = UI_ZH ? '图片已生成，正在展示。' : 'Image created. Showing it below.';
+      updateVisibleImageStage(generationId, notice.content);
+      bot.messages.push({ role: 'assistant', content: '已完成「' + label + '」。', imageUrl: url, time: Date.now(), by: bot.name, color: bot.color, imageGeneration: true });
+    } catch (error) {
+      notice.imageGenerating = false;
+      notice.content = (UI_ZH ? '图片生成未完成：' : 'Image generation did not complete: ') + error.message;
+      updateVisibleImageStage(generationId, notice.content);
+    } finally {
+      clearInterval(stageTimer);
+      finishBackgroundWork(bot);
+    }
+    saveBots(); if (activeId === bot.id && !streaming) { renderChat(); animLast(); }
+  }
+
+  async function sendChat(bot, text, scheduled) {
     var content = text;
     var textFiles = attachments.filter(function (a) { return a.kind === 'text'; });
     var images = attachments.filter(function (a) { return a.kind === 'image'; });
@@ -1491,7 +1802,220 @@
       return;
     }
 
-    streamReply(bot, null, null, textFiles.map(function (a) { return { name: a.name, text: a.text }; }));
+    beginWorkExperience(bot, text);
+    var turnSignal = controller.signal;
+    var route;
+    try {
+      route = await decideTaskRoute(text, { images: images.length > 0, documents: textFiles.length > 0 }, turnSignal);
+      // The router model, not keyword rules, decides whether Seedream should
+      // start. It runs concurrently with the ensuing primary chat response.
+      generateImageFromRoute(route, text, bot);
+    } catch (error) {
+      if (turnSignal.aborted) { failWorkExperience(); return; }
+      bot.messages.push({ role: 'caption', content: (UI_ZH ? '任务路由暂不可用，本轮将仅使用主聊天模型：' : 'Task routing is unavailable; this turn will use the primary chat model only: ') + error.message, time: Date.now() });
+      saveBots(); if (activeId === bot.id) renderChat();
+    }
+    var contextBundle = null;
+    updateThinkingStage('context');
+    try {
+      var contextResponse = await fetch('/api/context/assemble', {
+        signal: turnSignal,
+        method: 'POST',
+        headers: Object.assign({ 'Content-Type': 'application/json' }, settings.apiKey ? { 'x-api-key': settings.apiKey } : {}),
+        body: JSON.stringify({ botId: bot.id, query: text, messages: historyForApi(bot), supplementTokens: contextSupplementTokens(bot, textFiles), model: settings.model || undefined, base_url: settings.baseUrl || undefined })
+      });
+      var contextData = await contextResponse.json().catch(function () { return {}; });
+      if (!contextResponse.ok) throw new Error(contextData.error?.message || '上下文整理失败');
+      contextBundle = contextData;
+      if (contextData.summaryUpdated) {
+        var summaryNotice = UI_ZH ? '已保存较早对话的可追溯摘要，并保留最近原文。' : 'Earlier conversation summary saved; recent turns remain verbatim.';
+        bot.messages.push({ role: 'caption', content: summaryNotice, time: Date.now(), contextNotice: true });
+        saveBots(); if (activeId === bot.id) renderChat();
+      }
+    } catch (error) {
+      failWorkExperience();
+      if (turnSignal.aborted) return;
+      bot.messages.push({ role: 'caption', content: (UI_ZH ? '长对话上下文整理失败，本轮未自动丢弃或压缩原始记录：' : 'Conversation context assembly failed; no stored history was discarded or compressed: ') + error.message, time: Date.now() });
+      saveBots(); if (activeId === bot.id) renderChat();
+      toast(UI_ZH ? '上下文整理失败，本轮暂未发送。' : 'Context assembly failed; this turn was not sent.');
+      return;
+    }
+    streamReply(bot, null, null, textFiles.map(function (a) { return { name: a.name, text: a.text }; }), text, route, contextBundle);
+  }
+
+  var voiceRepliesEnabled = load('gb:voiceReplies', false);
+  var voiceButton = $('#btn-voice');
+  var speechButton = $('#btn-speech');
+  var voiceStatus = $('#voice-status');
+  function updateSpeechButton() {
+    speechButton.classList.toggle('ready', voiceRepliesEnabled);
+    speechButton.title = tr(voiceRepliesEnabled ? 'Voice replies on' : 'Voice replies off');
+    speechButton.setAttribute('aria-label', speechButton.title);
+  }
+  function stopVoiceTracks() {
+    if (voiceStream) voiceStream.getTracks().forEach(function (track) { track.stop(); });
+    voiceStream = null;
+  }
+  function currentVoiceTranscript() {
+    var finalText = Array.from(voiceFinalTranscripts.values()).join('');
+    var partialText = Array.from(voicePartialTranscripts.values()).join('');
+    return (finalText + partialText).trim();
+  }
+  function showVoiceTranscript() {
+    var text = currentVoiceTranscript();
+    input.value = [voiceInputPrefix, text].filter(Boolean).join(voiceInputPrefix && text ? ' ' : '');
+    autoresize(); updateSendState();
+    voiceStatus.textContent = text ? (UI_ZH ? '火山实时识别：' : 'Volcengine live transcript: ') + text : (UI_ZH ? '正在等待火山语音识别…' : 'Waiting for Volcengine speech recognition…');
+  }
+  function downsamplePcm(samples, inputRate) {
+    var outputLength = Math.ceil(samples.length * 16000 / inputRate);
+    var pcm = new Int16Array(outputLength);
+    var ratio = inputRate / 16000;
+    for (var outputIndex = 0; outputIndex < outputLength; outputIndex++) {
+      var start = Math.floor(outputIndex * ratio);
+      var end = Math.min(samples.length, Math.floor((outputIndex + 1) * ratio));
+      var sum = 0;
+      for (var inputIndex = start; inputIndex < Math.max(start + 1, end); inputIndex++) sum += samples[inputIndex] || 0;
+      pcm[outputIndex] = Math.max(-1, Math.min(1, sum / Math.max(1, end - start))) * 0x7fff;
+    }
+    return pcm.buffer;
+  }
+  function startVoiceCapture() {
+    if (!voiceStream || voiceAudioContext || !realtimeVoiceSocket || realtimeVoiceSocket.readyState !== WebSocket.OPEN) return;
+    voiceAudioContext = new (window.AudioContext || window.webkitAudioContext)();
+    var source = voiceAudioContext.createMediaStreamSource(voiceStream);
+    voiceAudioProcessor = voiceAudioContext.createScriptProcessor(2048, 1, 1);
+    voiceAudioProcessor.onaudioprocess = function (event) {
+      if (!realtimeVoiceSocket || realtimeVoiceSocket.readyState !== WebSocket.OPEN || !voiceSessionReady) return;
+      realtimeVoiceSocket.send(downsamplePcm(event.inputBuffer.getChannelData(0), voiceAudioContext.sampleRate));
+    };
+    source.connect(voiceAudioProcessor);
+    voiceAudioProcessor.connect(voiceAudioContext.destination);
+    voiceStatus.textContent = UI_ZH ? '正在使用火山实时语音识别… 再次点击结束。' : 'Volcengine realtime transcription is listening… click again to finish.';
+  }
+  function stopVoiceCapture() {
+    if (voiceAudioProcessor) {
+      voiceAudioProcessor.disconnect();
+      voiceAudioProcessor.onaudioprocess = null;
+      voiceAudioProcessor = null;
+    }
+    if (voiceAudioContext) voiceAudioContext.close().catch(function () {});
+    voiceAudioContext = null;
+  }
+  function closeRealtimeVoice() {
+    stopVoiceCapture();
+    if (realtimeVoiceSocket) {
+      realtimeVoiceSocket.onmessage = null;
+      realtimeVoiceSocket.onerror = null;
+      if (realtimeVoiceSocket.readyState === WebSocket.OPEN || realtimeVoiceSocket.readyState === WebSocket.CONNECTING) realtimeVoiceSocket.close();
+      realtimeVoiceSocket = null;
+    }
+  }
+  async function startVoiceRecording() {
+    if (streaming || voiceBusy || pendingUploads || attachments.length) {
+      toast(UI_ZH ? '请先完成当前任务或处理附件，再开始语音输入。' : 'Finish the current task or attachments before recording.');
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia || !window.WebSocket || !(window.AudioContext || window.webkitAudioContext)) {
+      toast(UI_ZH ? '此浏览器不支持语音录制。' : 'This browser does not support audio recording.');
+      return;
+    }
+    voiceBusy = true;
+    try {
+      var statusResponse = await fetch('/api/voice/status');
+      var statusData = await statusResponse.json();
+      if (!statusData.configured) throw new Error(UI_ZH ? '服务端尚未配置语音 API Key。' : 'The server has no voice API key configured.');
+      voiceStream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+      voiceInputPrefix = input.value.trim();
+      voiceFinalTranscripts.clear();
+      voicePartialTranscripts.clear();
+      voiceEnding = false;
+      voiceSessionReady = false;
+      realtimeVoiceSocket = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/voice/realtime');
+      realtimeVoiceSocket.onmessage = function (message) {
+        var payload;
+        try { payload = JSON.parse(message.data); } catch (_) { return; }
+        if (payload.type === 'error') { toast((UI_ZH ? '语音识别失败：' : 'Speech recognition failed: ') + payload.message); return; }
+        var event = payload.event;
+        if (!event) return;
+        if (event.type === 'session.created') {
+          voiceSessionReady = true;
+          startVoiceCapture();
+        } else if (/partial|\.delta$/i.test(event.type || '')) {
+          voicePartialTranscripts.set(event.item_id || 'active', event.delta || event.partial_transcript || event.transcript || event.text || '');
+          showVoiceTranscript();
+        } else if (/completed$/i.test(event.type || '')) {
+          var itemId = event.item_id || 'active';
+          voiceFinalTranscripts.set(itemId, event.transcript || event.text || '');
+          voicePartialTranscripts.delete(itemId);
+          showVoiceTranscript();
+        } else if (event.type === 'session.failed') {
+          toast((UI_ZH ? '语音识别失败：' : 'Speech recognition failed: ') + (event.error?.message || '未知错误'));
+        } else if (event.type === 'session.closed' && voiceEnding) {
+          voiceStatus.textContent = currentVoiceTranscript() ? (UI_ZH ? '识别完成，请检查文字后手动发送。' : 'Transcription ready. Review it and send when ready.') : (UI_ZH ? '没有识别到语音内容。' : 'No speech was recognized.');
+        }
+      };
+      realtimeVoiceSocket.onerror = function () { toast(UI_ZH ? '实时语音连接失败，请重试。' : 'Realtime speech connection failed. Please try again.'); };
+      voiceRecorder = { state: 'recording' };
+      voiceStartTime = Date.now();
+      voiceBusy = true;
+      clearTimeout(voiceStopTimer);
+      voiceStopTimer = setTimeout(finishVoiceRecording, 60000);
+      voiceButton.classList.add('recording');
+      voiceStatus.textContent = UI_ZH ? '正在连接火山实时语音识别…' : 'Connecting to Volcengine realtime transcription…';
+    } catch (error) {
+      closeRealtimeVoice(); stopVoiceTracks(); voiceBusy = false;
+      toast(error.message || (UI_ZH ? '无法访问麦克风。' : 'Could not access the microphone.'));
+    }
+  }
+  function finishVoiceRecording() {
+    if (!voiceRecorder || voiceRecorder.state === 'inactive') return;
+    voiceButton.classList.remove('recording');
+    clearTimeout(voiceStopTimer);
+    if (Date.now() - voiceStartTime < 300) {
+      discardVoiceResult = true;
+      voiceRecorder.state = 'inactive'; closeRealtimeVoice(); stopVoiceTracks(); voiceBusy = false; voiceStatus.textContent = '';
+      toast(UI_ZH ? '录音太短，请说话后再结束。' : 'Recording was too short. Speak for a moment and try again.');
+      return;
+    }
+    voiceStatus.textContent = UI_ZH ? '正在完成火山语音识别…' : 'Finishing Volcengine transcription…';
+    voiceRecorder.state = 'inactive';
+    voiceEnding = true;
+    stopVoiceCapture();
+    if (realtimeVoiceSocket && realtimeVoiceSocket.readyState === WebSocket.OPEN) realtimeVoiceSocket.send(JSON.stringify({ type: 'close' }));
+    stopVoiceTracks();
+    voiceBusy = false;
+  }
+  voiceButton.addEventListener('click', function () {
+    if (voiceRecorder && voiceRecorder.state !== 'inactive') finishVoiceRecording();
+    else startVoiceRecording();
+  });
+  speechButton.addEventListener('click', function () {
+    voiceRepliesEnabled = !voiceRepliesEnabled;
+    persist('gb:voiceReplies', voiceRepliesEnabled);
+    updateSpeechButton();
+    if (!voiceRepliesEnabled && botSpeechSynthesis) botSpeechSynthesis.cancel();
+    toast(UI_ZH ? (voiceRepliesEnabled ? '已开启 Bot 语音回答' : '已关闭 Bot 语音回答') : (voiceRepliesEnabled ? 'Bot voice replies enabled' : 'Bot voice replies disabled'));
+  });
+  updateSpeechButton();
+
+  function speakBotReply(message, bot) {
+    if (!voiceRepliesEnabled || !botSpeechSynthesis || !message || !window.SpeechSynthesisUtterance) return false;
+    var parsed = new DOMParser().parseFromString(MD.render(message), 'text/html');
+    var spoken = parsed.body.textContent.replace(/\s+/g, ' ').trim();
+    if (!spoken) return false;
+    botSpeechSynthesis.cancel();
+    var utterance = new SpeechSynthesisUtterance(spoken);
+    utterance.lang = /[\u3400-\u9fff]/.test(spoken) ? 'zh-CN' : 'en-US';
+    var voices = botSpeechSynthesis.getVoices();
+    var femaleVoiceNames = /mei[- ]?jia|ting[- ]?ting|xiaoxiao|huihui|yaoyao|sin-?ji|female|susan/i;
+    var female = voices.find(function (voice) { return /^zh/i.test(voice.lang) && /mei[- ]?jia/i.test(voice.name); }) ||
+      voices.find(function (voice) { return /^zh/i.test(voice.lang) && femaleVoiceNames.test(voice.name); }) ||
+      voices.find(function (voice) { return /^zh/i.test(voice.lang); });
+    if (female) utterance.voice = female;
+    utterance.rate = 1.08;
+    utterance.pitch = 0.98;
+    botSpeechSynthesis.speak(utterance);
   }
 
   function animLast() {
@@ -1514,24 +2038,20 @@
     if (t) t.remove();
   }
 
-  function streamReply(bot, speaker, taskText, documents) {
+  function streamReply(bot, speaker, taskText, documents, requestText, taskRoute, contextBundle) {
     var spk = speaker || bot;
-    var task = taskText || userText(bot.messages[bot.messages.length - 1].content) || 'new task';
+    var lastUserMessage = [...bot.messages].reverse().find(function (message) { return message.role === 'user'; });
+    var task = taskText || (lastUserMessage && userText(lastUserMessage.content)) || 'new task';
+    requestText = requestText || task;
     $('#app').classList.remove('no-screen');   // the computer view is the show
     $('#sp-caption').textContent = spk.name + "'s screen";
-    resetScreenLog();
-    streaming = true;
-    controller = null;
-    workingThreadBotId = bot.id;
-    updateSendState();
-    setWorking(true);
-    appendTyping(spk);
-    startWorkSim(bot, task);
-    runFetch(bot, spk, documents);
+    if (!thinkingSession) beginWorkExperience(bot, task);
+    updateThinkingStage('generating');
+    runFetch(bot, spk, documents, requestText, taskRoute, contextBundle);
   }
 
-  function runFetch(bot, spk, documents) {
-    var payload = buildPayload(spk, bot);
+  function runFetch(bot, spk, documents, requestText, taskRoute, contextBundle) {
+    var payload = buildPayload(spk, bot, taskRoute, contextBundle);
     if (documents && documents.length) payload.documents = documents;
     var assistant = { role: 'assistant', content: '', time: Date.now() };
     if (spk !== bot) { assistant.by = spk.name; assistant.color = spk.color; }
@@ -1563,6 +2083,7 @@
       if (!rafPending) { rafPending = true; requestAnimationFrame(paint); }
     }
     function finalize(aborted) {
+      finishWorkExperience();
       streaming = false;
       if (floorMeeting && floorMeeting.host === bot.id && (aborted || assistant.error)) floorMeeting = null;
       controller = null;
@@ -1573,12 +2094,18 @@
       }
       meetingWorkingBotIds.forEach(function (id) { workingBotIds.delete(id); });
       meetingWorkingBotIds.clear();
+      collaborationWorkingBotIds.forEach(function (id) {
+        if (!backgroundWorkCounts.has(id) && id !== workingThreadBotId) workingBotIds.delete(id);
+      });
+      collaborationWorkingBotIds.clear();
       contentEl.classList.remove('stream-cursor');
       saveBots();
       renderChat();
       renderSidebar();
       updateSendState();
       if (!aborted && !assistant.error) {
+        generateFileArtifactIfRequested(requestText, assistant, bot);
+        speakBotReply(assistant.content, spk);
         stopWorkSim(true, function () {   // after the screen catches up:
           if (spk !== bot) {              // hand the thread back to its owner
             var zh = threadLang(bot) === 'zh';
@@ -1726,6 +2253,7 @@
               workingBotIds.add(person.id); meetingWorkingBotIds.add(person.id);
             });
             if (meeting.status === 'speaking') {
+              updateThinkingStage('generating', meeting.name + (UI_ZH ? ' 正在整理本轮观点…' : ' is preparing this turn…'));
               workingBotIds.add(meeting.botId); meetingWorkingBotIds.add(meeting.botId);
             }
             if (meeting.status === 'contribution') {
@@ -1770,8 +2298,13 @@
           if (ev.collaboration) {
             var c = ev.collaboration;
             var record;
-            if (c.botId && c.status === 'started') workingBotIds.add(c.botId);
-            if (c.botId && (c.status === 'completed' || c.status === 'failed')) workingBotIds.delete(c.botId);
+            if (c.botId && c.status === 'started') { workingBotIds.add(c.botId); collaborationWorkingBotIds.add(c.botId); }
+            if (c.status === 'started') updateThinkingStage('generating', c.name + (UI_ZH ? ' 正在执行协作任务…' : ' is working on the delegated task…'));
+            if (c.status === 'completed' || c.status === 'failed') updateThinkingStage('generating');
+            if (c.botId && (c.status === 'completed' || c.status === 'failed')) {
+              collaborationWorkingBotIds.delete(c.botId);
+              if (!backgroundWorkCounts.has(c.botId) && c.botId !== workingThreadBotId) workingBotIds.delete(c.botId);
+            }
             if (c.status === 'completed') {
               var teammate = bots.filter(function (b) { return b.id === c.botId; })[0];
               record = { role: 'assistant', by: c.name, color: teammate && teammate.color, content: c.reply, time: Date.now() };
@@ -1793,6 +2326,7 @@
           }
           var delta = ev.choices && ev.choices[0] && ev.choices[0].delta || {};
           if (delta.content) {
+            if (!started) updateThinkingStage('generating', UI_ZH ? '正在输出答复…' : 'Streaming the response…');
             if (!started) { started = true; contentEl.innerHTML = ''; }
             assistant.content += delta.content;
             schedulePaint();
@@ -2064,6 +2598,7 @@
     settings.baseUrl = $('#set-base').value.trim();
     settings.model = $('#set-model').value;
     settings.language = $('#set-language').value;
+    if (window.StellaAnnualReport) window.StellaAnnualReport.configure(settings.apiKey ? { 'x-api-key': settings.apiKey } : {}, settings);
     if (window.GrokBotI18n) window.GrokBotI18n.setLocale(settings.language);
     persist('gb:settings', settings);
     closeSettings();
@@ -2178,6 +2713,23 @@
       }).catch(function () {}).finally(function () { routineSyncBusy = false; });
   }
   setInterval(syncRoutineUpdates, 15000);
+  var annualPresenceBusy = false;
+  function syncAnnualReportPresence() {
+    if (annualPresenceBusy) return;
+    annualPresenceBusy = true;
+    fetch('/api/annual-reports', { cache: 'no-store' }).then(function (response) { if (!response.ok) throw new Error('report status unavailable'); return response.json(); })
+      .then(function (data) {
+        var next = new Set();
+        (data.reports || []).filter(function (report) { return report.status === 'generating'; }).forEach(function (report) {
+          (report.workers || []).forEach(function (id) { if (bots.some(function (bot) { return bot.id === id; })) next.add(id); });
+        });
+        var changed = next.size !== annualWorkingBotIds.size || Array.from(next).some(function (id) { return !annualWorkingBotIds.has(id); });
+        if (changed) { annualWorkingBotIds = next; renderSidebar(); }
+      }).catch(function () {}).finally(function () { annualPresenceBusy = false; });
+  }
+  syncAnnualReportPresence();
+  setInterval(syncAnnualReportPresence, 2500);
+  window.addEventListener('focus', syncAnnualReportPresence);
   // The floor is a second view of this live session, including in-flight turns.
   var floorMeeting = null;
   window.pixelSession = {

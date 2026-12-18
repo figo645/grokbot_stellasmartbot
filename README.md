@@ -1,16 +1,16 @@
-# GrokBot
+# StellaSmartBot
 
 <p align="center">
-  <img src="docs/screenshot-chat.png" width="860" alt="GrokBot — a team of AI teammates" />
+  <img src="docs/screenshot-chat.png" width="860" alt="StellaSmartBot — a team of AI teammates" />
 </p>
 
-**开源复刻 xAI [Grok Bot](https://x.ai/bot) —— 一队"永远在线的 AI 同事"。** 你像给真人同事发消息一样给 Bot 派活；每个 Bot 有自己的角色人设、自己的消息线程，右侧面板实时展示它"云电脑"上的工作活动。Express + 原生 JS，零构建，自带密钥（BYOK）。
+**StellaSmartBot 是一个 Web 与 Mac 共享数据的 AI 机器人工作空间。** 你可以像与同事聊天一样安排任务；每个 Bot 有自己的角色、对话和长期记忆，并可协作与运行定时任务。Express + 原生 JS，零构建，支持自带模型 API Key（BYOK）。
 
-**Open-source clone of xAI's Grok Bot** — a team of always-on AI teammates. Message Bots like coworkers, each with its own role and thread; a live "Screen" panel shows what the Bot's computer is up to. Express + vanilla JS, zero build step, bring your own API key.
+**StellaSmartBot is a shared Web and Mac workspace for AI teammates.** Each Bot has its own role, conversation and long-term memory, with collaboration and scheduled tasks. Built with Express and vanilla JavaScript, with bring-your-own-model API key support.
 
-> ⚠️ 仅供学习交流的非官方复刻项目，与 xAI 无任何关联。"Grok" / "Grok Bot" 是 xAI 的商标。云电脑为本地模拟演示；请使用自己的 API Key。
+> ⚠️ StellaSmartBot is an independent project and is not affiliated with xAI or any model provider. The computer activity panel is a local simulation; configure your own API credentials.
 >
-> Unofficial fan project for learning purposes. Not affiliated with xAI. The cloud computer is simulated locally.
+> Model names and compatible API providers belong to their respective owners.
 
 ## 截图 / Screenshots
 
@@ -50,17 +50,23 @@ npm start
 
 ## 配置 / Configuration
 
+网页语音输入使用火山引擎 SAUC 实时语音识别。服务端从被 `.gitignore` 忽略的 `.env.voice` 读取 `SAUC_API_KEY`，也可把该变量配置在 `.env` 中。录音只通过本地服务转发到语音识别服务。Bot 语音回答使用浏览器自带的语音合成，优先选择系统提供的中文女声音色，不调用 TTS 模型。聊天框的麦克风按钮可开始或结束录音，扬声器按钮可开关语音回答。
+
 | 环境变量 | 默认值 | 说明 |
 |---|---|---|
 | `XAI_API_KEY` | — | xAI API Key（也可在网页设置里填） |
 | `XAI_BASE_URL` | `https://api.x.ai/v1` | 任意 OpenAI 兼容 base URL |
 | `PORT` | `3060` | 服务端口 |
 | `HOST` | `127.0.0.1` | 监听地址；SQLite 当前是单用户本机数据，默认只允许本机访问 |
-| `SQLITE_PATH` | `data/grokbot.sqlite` | SQLite 数据库文件 |
+| `SQLITE_PATH` | `data/grokbot.sqlite` | 旧版 SQLite 数据库导入路径 |
 
-定时任务只在 GrokBot 服务进程运行时触发，并使用服务端 `.env` 中的 `XAI_API_KEY`；仅在浏览器会话中输入的 API Key 不能用于后台任务。服务器关闭期间不会补跑每个错过的周期，重启后最多立即补跑一次到期任务，然后恢复下一周期。自动运行会产生模型 API 用量。Routine 默认暂停，创建/编辑时可明确启用。
+定时任务只在 StellaSmartBot 服务进程运行时触发，并使用服务端 `.env` 中配置的 API Key；仅在浏览器会话中输入的 API Key 不能用于后台任务。服务器关闭期间不会补跑每个错过的周期，重启后最多立即补跑一次到期任务，然后恢复下一周期。自动运行会产生模型 API 用量。Routine 默认暂停，创建/编辑时可明确启用。
 
 聊天、Bot、routines、常规设置和长期记忆保存在 SQLite，浏览器首次启动会自动迁移同一网页来源下旧的 localStorage 状态。API Key 不进入 SQLite：服务端 `.env` Key 仍由服务端读取，网页临时填写的 Key 只在当前浏览器 session 中保留。长期记忆只有在用户明确要求“记住”后才由 Bot 保存，也可在左侧 **Memory** 管理；聊天时仅检索相关条目。数据库位于 `data/` 且被 Git 忽略，请定期自行备份。
+
+### 长对话上下文
+
+原始聊天记录始终完整保存在 Runtime SQLite，不会被摘要覆盖或清理。每轮请求会保留最近 14 条对话消息，并按问题检索少量早期原文；当较早历史滚出近期窗口时，使用当前主模型生成带覆盖消息数和源哈希的逐 Bot 摘要，摘要按小批次增量更新。用户长期记忆及当前 Bot 的个人记忆独立检索并注入，不跨 Bot 混用。上下文组装按保守 Token 估算，预留模型输出空间；若单条输入仍超预算，会明确拒绝本轮而不静默截断。可通过 `CONTEXT_TOKEN_BUDGET`、`CONTEXT_RECENT_MESSAGES` 和 `CONTEXT_CALL_TIMEOUT_MS` 调整。
 
 如果旧 Bot 是在 `http://localhost:3000` 创建，而现在使用 `http://localhost:3060`，浏览器会将两个端口视为不同来源。可临时用 `PORT=3000 npm start` 打开旧来源；页面检测到 SQLite 缺少的旧 Bot 后会询问是否合并导入，导入后再回到默认 3060。现有 SQLite 记录不会被覆盖。
 
@@ -76,7 +82,19 @@ XAI_BASE_URL=https://ark.cn-beijing.volces.com/api/v3
 XAI_API_MODE=responses
 ```
 
-本地版本默认使用 `deepseek-v4-pro-ga-260813`，并启用 `web_search`（`max_keyword: 3`）。如果浏览器之前保存过其他模型，请在 Settings 中选择 **DeepSeek V4 Pro (Ark)**，清空旧的 API Key 和 Base URL，以使用服务端配置。Responses 模式会把聊天消息和流式文本转换成原页面支持的格式；图片生成仍需要上游单独支持。
+本地版本默认使用 `deepseek-v4-pro-ga-260813`，并启用 `web_search`（`max_keyword: 3`）。如果浏览器之前保存过其他模型，请在 Settings 中选择 **DeepSeek V4 Pro (Ark)**，清空旧的 API Key 和 Base URL，以使用服务端配置。Responses 模式会把聊天消息和流式文本转换成原页面支持的格式。
+
+### 文生图（Seedream）
+
+Bot 会在你明确说“生成图片”“画一张”或“文生图”时，自动将该任务交给专用图像模型，并在聊天中展示生成结果。将下面配置加入服务端 `.env`（密钥不要放到浏览器 Settings，也不要提交到 Git）：
+
+```env
+IMAGE_API_KEY=你的方舟图片模型密钥
+IMAGE_BASE_URL=https://ark.cn-beijing.volces.com/api/v3
+IMAGE_MODEL=doubao-seedream-5-5-261028
+```
+
+每条用户消息会先由任务路由模型生成一份结构化执行计划，再组合主聊天、视觉、文件处理、Coding、联网检索和图像模型；不是由前端关键词规则决定。默认使用当前聊天模型做路由，也可用 `ROUTER_MODEL` 指定专门的路由模型。
 
 ## 架构 / How it works
 
@@ -111,11 +129,11 @@ node test/mock-upstream.js   # 在 :3999 起一个 OpenAI 兼容 mock
 # Settings 里 Base URL 填 http://localhost:3999/v1，Key 随便填
 ```
 
-## 与官方 Grok Bot 的差异 / Not included
+## 能力边界 / Current capabilities
 
-真实的 Grok Bot 给每个用户提供一台持续运行的云电脑（浏览器、登录态、文件系统），Bot 能真正操作外部软件。本复刻聚焦界面与交互形态：云电脑为模拟日志，Bot 不会真的发邮件或浏览网页 —— 其 system prompt 也明确要求它输出"将要执行的步骤"而不是谎称已完成。
+StellaSmartBot 的 Bot 目前不会直接操作外部软件或在线账号。电脑活动面板是模拟日志，Bot 会说明计划执行的步骤，不会声称已完成未实际执行的操作。
 
-The real Grok Bot gives every user a persistent cloud computer (browser, logins, files) that Bots actually operate. This clone reproduces the UI/UX shape only: the computer is a simulated activity log, and Bot prompts forbid claiming real external actions.
+StellaSmartBot Bots do not directly operate external software or online accounts. The computer activity panel is simulated, and Bots are instructed not to claim actions they have not performed.
 
 ## 路线图 / Roadmap
 
@@ -125,4 +143,4 @@ The real Grok Bot gives every user a persistent cloud computer (browser, logins,
 
 ## 许可 / License
 
-MIT © 2026 GrokBot Contributors
+MIT © 2026 StellaSmartBot Contributors

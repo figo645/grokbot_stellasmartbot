@@ -360,6 +360,28 @@
     if (d.toDateString() === y.toDateString()) return UI_ZH ? '昨天' : 'Yesterday';
     return d.toLocaleDateString(UI_ZH ? 'zh-CN' : 'en-US', { month: 'short', day: 'numeric' });
   }
+  // Message timestamps deliberately use one workspace time zone on both Web
+  // and the Mac client.  The date divider gives a quick scan of the thread;
+  // this label gives every individual message its own precise send time.
+  function messageTimeLabel(ts) {
+    var value = Number(ts);
+    if (!Number.isFinite(value)) return '';
+    var zone = 'Asia/Shanghai';
+    var now = new Date();
+    var date = new Date(value);
+    var parts = function (input) {
+      return Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
+        timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+      }).formatToParts(input).filter(function (part) { return part.type !== 'literal'; }).map(function (part) { return [part.type, Number(part.value)]; }));
+    };
+    var current = parts(now), item = parts(date);
+    var time = String(item.hour).padStart(2, '0') + ':' + String(item.minute).padStart(2, '0');
+    if (item.year === current.year && item.month === current.month && item.day === current.day) return time;
+    var yesterday = parts(new Date(now.getTime() - 86400e3));
+    if (item.year === yesterday.year && item.month === yesterday.month && item.day === yesterday.day) return UI_ZH ? '昨天 ' + time : 'Yesterday ' + time;
+    if (item.year === current.year) return UI_ZH ? item.month + '月' + item.day + '日 ' + time : (item.month + '/' + item.day + ' ' + time);
+    return UI_ZH ? item.year + '年' + item.month + '月' + item.day + '日 ' + time : (item.year + '/' + item.month + '/' + item.day + ' ' + time);
+  }
 
   function blobHtml(color, cls, shape) {
     // per-instance blink delay so every Bot's eyes blink on its own rhythm
@@ -978,13 +1000,15 @@
         var imageWaiting = m.workProgress || m.imageGenerating || /^正在判断画面需求，并交给图像模型创作/.test(String(m.content || ''));
         html += '<div class="sys-caption' + (imageWaiting ? ' image-generation-waiting' : '') + '">' +
           (imageWaiting ? '<span class="image-wait-spinner" aria-hidden="true"><i></i><i></i><i></i></span>' : '') +
-          '<span class="image-wait-text"' + (m.imageGenerationId ? ' data-image-generation-id="' + esc(m.imageGenerationId) + '"' : '') + '>' + esc(m.content) + '</span></div>';
+          '<span class="image-wait-text"' + (m.imageGenerationId ? ' data-image-generation-id="' + esc(m.imageGenerationId) + '"' : '') + '>' + esc(m.content) + '</span>' +
+          '<time class="caption-time" datetime="' + new Date(m.time || Date.now()).toISOString() + '">' + esc(messageTimeLabel(m.time || Date.now())) + '</time></div>';
         return;
       }
       if (m.role === 'user') {
         var imgs = userImages(m.content).map(function (u) { return '<img src="' + esc(u) + '" alt="">'; }).join('');
         html += '<div class="msg-user-wrap" style="display:flex;flex-direction:column" data-idx="' + i + '">' +
           '<div class="msg msg-user">' + esc(userText(m.content)) + (imgs ? '<div class="u-imgs">' + imgs + '</div>' : '') + '</div>' +
+          '<time class="message-time message-time-user" datetime="' + new Date(m.time || Date.now()).toISOString() + '">' + esc(messageTimeLabel(m.time || Date.now())) + '</time>' +
           '<div class="msg-actions" style="margin:3px 0 0;align-self:flex-end">' +
             '<button class="act" data-act="ucopy" title="Copy">' + ICONS.copy + '</button>' +
             '<button class="act" data-act="uedit" title="Edit &amp; resubmit">' + ICONS.pencil + '</button>' +
@@ -999,7 +1023,8 @@
           body = '<div class="ai-content">' + (m.imageGeneration ? generatedImageCard(m) : (m.content ? MD.render(m.content) : '')) + '</div>';
         }
         html += '<div class="msg bot-msg" data-idx="' + i + '">' + blobHtml(m.color || bot.color, '', m.avatarShape || bot.avatarShape) +
-          '<div class="bot-card">' + byLine + body + '</div></div>' +
+          '<div class="bot-message-stack"><div class="bot-card">' + byLine + body + '</div>' +
+          '<time class="message-time" datetime="' + new Date(m.time || Date.now()).toISOString() + '">' + esc(messageTimeLabel(m.time || Date.now())) + '</time></div></div>' +
           '<div class="msg-actions">' +
             '<button class="act" data-act="copy" title="Copy">' + ICONS.copy + '</button>' +
             (isLast ? '<button class="act" data-act="regen" title="Run again">' + ICONS.refresh + '</button>' : '') +
@@ -2621,6 +2646,39 @@
         else { out.className = 'bad'; out.textContent = '✗ ' + (j.message || 'failed'); }
       })
       .catch(function (e) { out.className = 'bad'; out.textContent = '✗ ' + (e && e.message || e); });
+  });
+
+  var ontologySyncPoll = null;
+  function stopOntologySyncPoll() { if (ontologySyncPoll) { clearInterval(ontologySyncPoll); ontologySyncPoll = null; } }
+  function showOntologySync(run) {
+    var box = $('#ontology-sync-progress');
+    if (!box || !run) return;
+    box.classList.remove('hidden');
+    var latest = Array.isArray(run.events) && run.events.length ? run.events[run.events.length - 1] : null;
+    box.innerHTML = '<strong>' + escapeHtml(run.detail || '正在同步知识') + '</strong><span>' + escapeHtml(run.phase || '') + ' · ' + Number(run.progress || 0) + '%</span>'
+      + (latest ? '<small>' + escapeHtml(latest.title || latest.detail || '') + '</small>' : '');
+    if (['completed', 'failed', 'cancelled'].includes(run.status)) stopOntologySyncPoll();
+  }
+  function pollOntologySync(id) {
+    stopOntologySyncPoll();
+    var poll = function () {
+      fetch('/api/knowledge-space/sync/' + encodeURIComponent(id)).then(function (r) { return r.json(); }).then(function (data) {
+        if (data.run) showOntologySync(data.run);
+      }).catch(function () { /* keep the sync running server-side; next poll can recover */ });
+    };
+    poll(); ontologySyncPoll = setInterval(poll, 1500);
+  }
+  $('#btn-ontology-sync').addEventListener('click', function () {
+    var button = this;
+    button.disabled = true;
+    var headers = { 'Content-Type': 'application/json' };
+    var key = $('#set-key').value.trim() || settings.apiKey;
+    if (key) headers['x-api-key'] = key;
+    fetch('/api/knowledge-space/sync', { method: 'POST', headers: headers, body: JSON.stringify({ base_url: $('#set-base').value.trim() || settings.baseUrl, model: $('#set-model').value || settings.model }) })
+      .then(function (r) { return r.json().then(function (data) { if (!r.ok) throw new Error(data.error && data.error.message || '无法开始同步'); return data; }); })
+      .then(function (data) { showOntologySync(data.run); pollOntologySync(data.run.id); })
+      .catch(function (error) { $('#ontology-sync-progress').classList.remove('hidden'); $('#ontology-sync-progress').textContent = '无法开始同步：' + error.message; })
+      .finally(function () { button.disabled = false; });
   });
 
   // misc sidebar actions

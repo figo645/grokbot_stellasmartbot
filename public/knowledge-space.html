@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>知识空间 · StellaSmartBot</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="knowledge-space.css"><link rel="stylesheet" href="knowledge-graph.css">
+</head>
+<body>
+  <nav class="mode-nav" aria-label="工作区模式"><a href="/">Home</a><a href="/pixel.html">Pixel 模式</a><a href="/knowledge-space.html" aria-current="page">知识空间</a><a class="annual-nav" href="/annual-report.html">年度报告</a></nav>
+  <main class="ks-main">
+    <section class="ks-intro"><div><p class="eyebrow">可维护的长期理解</p><h1>知识空间</h1><p>每位 Bot 的原始记忆与本体化认知彼此独立；同步时由全体 Bot 共同整理可共享的集体智慧，不会暴露未获授权的私有聊天内容。</p></div><div class="intro-actions"><span id="sync-status" class="sync-status">尚未同步</span><button id="sync-button" class="primary" type="button">同步知识</button></div></section>
+    <section id="sync-panel" class="sync-panel hidden" aria-live="polite"><div class="sync-panel-head"><div><strong id="sync-title">正在准备同步</strong><p id="sync-detail"></p></div><button id="cancel-sync" class="danger" type="button">取消同步</button></div><div class="progress-track"><span id="sync-bar"></span></div><ol id="sync-events" class="sync-events"></ol></section>
+    <section class="workspace" aria-label="知识空间内容"><aside class="bot-filter"><h2>知识范围</h2><div id="scope-list" class="scope-list"></div><div class="legend"><span><i class="dot private"></i>独立 Bot 本体</span><span><i class="dot collective"></i>全员协作蒸馏</span></div></aside><section class="knowledge-view"><div class="view-heading"><div><p id="view-kicker" class="eyebrow">知识图谱</p><h2 id="view-title">集体智慧</h2></div><span id="node-count" class="count"></span></div><div id="graph" class="graph" aria-label="知识图谱节点"></div><section class="details"><div class="tabs" role="tablist"><button class="tab active" data-tab="ontology" role="tab" aria-selected="true">本体化记忆</button><button class="tab" data-tab="raw" role="tab" aria-selected="false">原始长期记忆</button></div><div id="memory-list" class="memory-list"></div></section></section></section>
+  </main>
+  <template id="empty-template"><div class="empty"><strong>这里还没有本体化知识</strong><p>点击“同步知识”，让每位 Bot 归纳自己的长期经验，再由团队蒸馏可共享的集体智慧。</p></div></template>
+  <aside id="node-detail-modal" class="node-detail-modal hidden" role="complementary" aria-label="知识节点详情" aria-labelledby="node-detail-title">
+    <article class="detail-card"><button class="detail-close" type="button" data-close-detail aria-label="关闭详情">×</button><p id="detail-kind" class="eyebrow"></p><h2 id="node-detail-title"></h2><p id="detail-content" class="detail-content"></p><div id="detail-meta" class="detail-meta"></div><section id="detail-relations" class="detail-relations"></section></article>
+  </aside>
+  <script src="knowledge-space.js?v=entity-layer-20261222"></script>
+</body>
+</html>

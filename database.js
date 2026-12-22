@@ -111,6 +111,21 @@ runtime.exec(`
     status TEXT NOT NULL, progress TEXT NOT NULL, data TEXT, error TEXT, workers TEXT NOT NULL DEFAULT '[]', discussion TEXT NOT NULL DEFAULT '[]', checkpoint TEXT NOT NULL DEFAULT '{}', source_data TEXT,
     created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS ontology_sync_runs (
+    id TEXT PRIMARY KEY, status TEXT NOT NULL, phase TEXT NOT NULL,
+    progress INTEGER NOT NULL DEFAULT 0, detail TEXT NOT NULL DEFAULT '',
+    events TEXT NOT NULL DEFAULT '[]', result TEXT, error TEXT,
+    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS ontology_sync_runs_updated_idx ON ontology_sync_runs(updated_at DESC);
+  CREATE TABLE IF NOT EXISTS ontology_memories (
+    id TEXT PRIMARY KEY, scope TEXT NOT NULL, bot_id TEXT, sync_run_id TEXT,
+    kind TEXT NOT NULL, label TEXT NOT NULL, content TEXT NOT NULL,
+    confidence REAL, source_summary TEXT NOT NULL DEFAULT '', relations TEXT NOT NULL DEFAULT '[]',
+    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS ontology_memories_scope_idx ON ontology_memories(scope,bot_id,updated_at DESC);
+  CREATE INDEX IF NOT EXISTS ontology_memories_run_idx ON ontology_memories(sync_run_id,updated_at DESC);
 `);
 const annualReportColumns = new Set(runtime.prepare('PRAGMA table_info(annual_reports)').all().map(column => column.name));
 if (!annualReportColumns.has('workers')) runtime.exec("ALTER TABLE annual_reports ADD COLUMN workers TEXT NOT NULL DEFAULT '[]'");
@@ -137,6 +152,7 @@ recordSchemaVersion(runtime, 2, 'per-bot-long-term-memory');
 recordSchemaVersion(runtime, 6, 'annual-team-reports');
 recordSchemaVersion(runtime, 7, 'annual-report-live-discussion');
 recordSchemaVersion(runtime, 8, 'conversation-context-summaries');
+recordSchemaVersion(runtime, 9, 'knowledge-space-ontology-sync');
 runtime.prepare("UPDATE annual_reports SET status='paused',progress='服务重启后已暂停，可继续共创。',error=NULL,workers='[]',updated_at=? WHERE status='generating'").run(Date.now());
 recordSchemaVersion(runtime, 3, 'bot-presence-and-rapport-state');
 recordSchemaVersion(runtime, 4, 'bot-to-bot-work-items');
@@ -726,6 +742,75 @@ const listRevisionsStmt = master.prepare(`SELECT revision_id AS revisionId,entit
   version,action,snapshot_json AS snapshot,changed_at AS changedAt,changed_by AS changedBy
   FROM master_revisions WHERE (? IS NULL OR entity_type=?) AND (? IS NULL OR entity_id=?) ORDER BY revision_id DESC LIMIT ?`);
 
+function parseJson(value, fallback) { try { return JSON.parse(value); } catch { return fallback; } }
+function ontologyRun(row) {
+  if (!row) return null;
+  return { id: row.id, status: row.status, phase: row.phase, progress: row.progress, detail: row.detail,
+    events: parseJson(row.events, []), result: row.result ? parseJson(row.result, null) : null, error: row.error || null,
+    createdAt: row.created_at, updatedAt: row.updated_at };
+}
+function createOntologyRun(id) {
+  const now = Date.now();
+  runtime.prepare("INSERT INTO ontology_sync_runs(id,status,phase,progress,detail,events,created_at,updated_at) VALUES(?,'queued','prepare',0,'等待开始','[]',?,?)").run(id, now, now);
+  return getOntologyRun(id);
+}
+function getOntologyRun(id) { return ontologyRun(runtime.prepare('SELECT * FROM ontology_sync_runs WHERE id=?').get(id)); }
+function listOntologyRuns(limit = 12) { return runtime.prepare('SELECT * FROM ontology_sync_runs ORDER BY updated_at DESC LIMIT ?').all(Math.max(1, Math.min(100, Number(limit) || 12))).map(ontologyRun); }
+// 同步任务本身运行在 Node 进程内存中。服务重启后无法恢复该执行上下文，
+// 因此必须把遗留的进行中状态终结，不能让界面永久显示“正在准备同步”。
+function recoverInterruptedOntologyRuns() {
+  const now = Date.now();
+  return runtime.prepare("UPDATE ontology_sync_runs SET status='cancelled',phase='interrupted',detail='服务重启导致本次同步中断；原始记忆和此前已生成的本体内容均已保留，可重新发起同步。',error=NULL,updated_at=? WHERE status IN ('queued','running')")
+    .run(now).changes;
+}
+function updateOntologyRun(id, changes = {}) {
+  const old = getOntologyRun(id); if (!old) return null;
+  const status = ['queued', 'running', 'completed', 'failed', 'cancelled'].includes(changes.status) ? changes.status : old.status;
+  const phase = typeof changes.phase === 'string' ? changes.phase.slice(0, 40) : old.phase;
+  const progress = Number.isFinite(changes.progress) ? Math.max(0, Math.min(100, Math.round(changes.progress))) : old.progress;
+  const detail = typeof changes.detail === 'string' ? changes.detail.slice(0, 1000) : old.detail;
+  const result = changes.result !== undefined ? JSON.stringify(changes.result) : (old.result ? JSON.stringify(old.result) : null);
+  const error = changes.error !== undefined ? (changes.error ? String(changes.error).slice(0, 2000) : null) : old.error;
+  runtime.prepare('UPDATE ontology_sync_runs SET status=?,phase=?,progress=?,detail=?,result=?,error=?,updated_at=? WHERE id=?')
+    .run(status, phase, progress, detail, result, error, Date.now(), id);
+  return getOntologyRun(id);
+}
+function appendOntologyEvent(id, event) {
+  const old = getOntologyRun(id); if (!old) return null;
+  const entry = { at: Date.now(), type: String(event?.type || 'status').slice(0, 40), botId: event?.botId ? String(event.botId).slice(0, 120) : null,
+    title: String(event?.title || '').slice(0, 200), detail: String(event?.detail || '').slice(0, 1000), nodes: Array.isArray(event?.nodes) ? event.nodes.slice(0, 12) : [] };
+  const events = [...old.events, entry].slice(-240);
+  runtime.prepare('UPDATE ontology_sync_runs SET events=?,updated_at=? WHERE id=?').run(JSON.stringify(events), Date.now(), id);
+  return entry;
+}
+function normalizeOntologyNodes(scope, botId, syncRunId, nodes) {
+  const now = Date.now();
+  const accepted = Array.isArray(nodes) ? nodes.slice(0, 60).map((node, index) => {
+    const label = String(node?.label || '').trim().slice(0, 160);
+    const content = String(node?.content || '').trim().slice(0, 2000);
+    if (!label || !content) return null;
+    const kind = String(node?.kind || 'knowledge').trim().slice(0, 60) || 'knowledge';
+    const confidence = Number(node?.confidence);
+    const relations = Array.isArray(node?.relations) ? node.relations.slice(0, 15).map(item => ({ label: String(item?.label || item || '').slice(0, 120), type: String(item?.type || 'related').slice(0, 60) })).filter(item => item.label) : [];
+    return { id: 'onto_' + now.toString(36) + '_' + index + '_' + Math.random().toString(36).slice(2, 7), scope, botId: botId || null, syncRunId,
+      kind, label, content, confidence: Number.isFinite(confidence) ? Math.max(0, Math.min(1, confidence)) : null,
+      sourceSummary: String(node?.source_summary || node?.sourceSummary || '').slice(0, 700), relations: JSON.stringify(relations), now };
+  }).filter(Boolean) : [];
+  const replace = runtime.transaction(() => {
+    if (scope === 'collective') runtime.prepare("DELETE FROM ontology_memories WHERE scope='collective'").run();
+    else runtime.prepare("DELETE FROM ontology_memories WHERE scope='bot' AND bot_id=?").run(botId);
+    const insert = runtime.prepare('INSERT INTO ontology_memories(id,scope,bot_id,sync_run_id,kind,label,content,confidence,source_summary,relations,created_at,updated_at) VALUES(@id,@scope,@botId,@syncRunId,@kind,@label,@content,@confidence,@sourceSummary,@relations,@now,@now)');
+    accepted.forEach(item => insert.run(item));
+  });
+  replace();
+  return accepted.length;
+}
+function listOntologyMemories({ scope = null, botId = null } = {}) {
+  return runtime.prepare(`SELECT id,scope,bot_id AS botId,sync_run_id AS syncRunId,kind,label,content,confidence,source_summary AS sourceSummary,relations,created_at AS createdAt,updated_at AS updatedAt
+    FROM ontology_memories WHERE (? IS NULL OR scope=?) AND (? IS NULL OR bot_id=?) ORDER BY updated_at DESC,label`).all(scope, scope, botId, botId)
+    .map(row => ({ ...row, relations: parseJson(row.relations, []) }));
+}
+
 module.exports = {
   createAnnualReport: (id, year, directorId, source = {}) => runtime.prepare("INSERT INTO annual_reports(id,year,director_id,status,progress,created_at,updated_at,source_data) VALUES(?,?,?,'generating','正在召集机器人小队',?,?,?)").run(id, year, directorId, Date.now(), Date.now(), JSON.stringify(source)),
   updateAnnualReport: (id, status, progress, data = null, error = null, activity = {}) => runtime.prepare('UPDATE annual_reports SET status=?,progress=?,data=?,error=?,workers=?,discussion=?,checkpoint=?,updated_at=? WHERE id=?').run(status, progress, data ? JSON.stringify(data) : null, error, JSON.stringify(activity.workers || []), JSON.stringify(activity.discussion || []), JSON.stringify(activity.checkpoint || {}), Date.now(), id),
@@ -737,6 +822,14 @@ module.exports = {
     return result;
   },
   listAnnualReports: () => runtime.prepare("SELECT id,year,director_id,status,progress,error,created_at,workers,discussion FROM annual_reports ORDER BY created_at DESC LIMIT 100").all().map(row => ({ ...row, workers: JSON.parse(row.workers || '[]'), discussion: JSON.parse(row.discussion || '[]') })),
+  createOntologyRun,
+  getOntologyRun,
+  listOntologyRuns,
+  recoverInterruptedOntologyRuns,
+  updateOntologyRun,
+  appendOntologyEvent,
+  replaceOntologyMemories: normalizeOntologyNodes,
+  listOntologyMemories,
   readState,
   replaceState,
   getConversationSummary: botId => {

@@ -1,0 +1,33 @@
+.graph{position:relative;display:block;overflow:auto;min-height:360px;padding:0;background:linear-gradient(135deg,color-mix(in srgb,var(--panel-2) 45%,transparent),transparent)}
+.graph-toolbar{display:flex;align-items:center;gap:7px;padding:10px 12px;border-bottom:1px solid var(--line);color:var(--muted);font-size:12px}.graph-toolbar span{margin-right:auto}.graph-toolbar .entity-count{margin:0;color:var(--muted);white-space:nowrap}.entity-count strong{color:var(--accent);font-size:14px}.graph-toolbar button,.graph-more{min-height:30px;padding:4px 10px;border:1px solid var(--line);border-radius:7px;background:var(--panel);color:var(--text);font-size:12px}.graph-toolbar button:hover,.graph-more:hover,.graph-toolbar button.active{border-color:var(--accent);color:var(--accent)}.graph-toolbar button.active{background:color-mix(in srgb,var(--accent) 9%,var(--panel));font-weight:700}.graph-modes{display:flex;gap:4px;padding-right:8px;border-right:1px solid var(--line)}.graph-viewport{overflow:auto;max-height:760px;min-height:520px;cursor:grab;background-image:radial-gradient(circle at 1px 1px,color-mix(in srgb,var(--line) 50%,transparent) 1px,transparent 0);background-size:22px 22px}.graph-viewport.is-panning{cursor:grabbing;user-select:none}.graph-stage{position:relative}.graph-world{position:relative;transform-origin:top left;will-change:transform}.graph-canvas{min-width:660px;touch-action:manipulation}.graph-more{margin:0 8px 10px}
+.graph-stage{position:relative;margin:0 auto}
+.graph-links{position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none}
+.graph-edge path{stroke:color-mix(in srgb,var(--accent) 42%,var(--line));stroke-width:1.5;fill:none}
+.graph-edge text{font:11px Inter,-apple-system,sans-serif;fill:var(--muted);paint-order:stroke;stroke:var(--panel);stroke-width:5px;stroke-linejoin:round}
+.graph.has-path-selection .graph-edge.muted{opacity:.12}
+.graph-edge.selected path{stroke:var(--accent);stroke-width:3.5;filter:drop-shadow(0 0 3px color-mix(in srgb,var(--accent) 45%,transparent))}
+.graph-edge.selected text{fill:var(--accent);font-weight:700}
+.graph-node{position:absolute;width:178px;height:102px;padding:11px 12px;display:flex;flex-direction:column;align-items:flex-start;text-align:left;border-radius:12px;border:1px solid color-mix(in srgb,var(--node) 44%,var(--line));background:color-mix(in srgb,var(--node) 5%,var(--panel));color:var(--text);box-shadow:0 5px 16px rgba(0,0,0,.06);transition:transform .18s ease,box-shadow .18s ease,border-color .18s ease}
+.graph-node:hover,.graph-node:focus-visible{z-index:2;transform:translateY(-2px);border-color:var(--node);box-shadow:0 9px 24px color-mix(in srgb,var(--node) 14%,transparent);outline:0}
+.graph-node:focus-visible{box-shadow:0 0 0 3px color-mix(in srgb,var(--node) 30%,transparent)}
+.graph.has-path-selection .graph-node.muted{opacity:.22;filter:grayscale(.45);transform:scale(.96)}
+.graph-node.connected{border-color:var(--node);border-width:2px;background:color-mix(in srgb,var(--node) 12%,var(--panel));box-shadow:0 0 0 3px color-mix(in srgb,var(--node) 15%,transparent),0 8px 22px color-mix(in srgb,var(--node) 18%,transparent)}
+.graph-node.selected{z-index:3;border-color:var(--accent);border-width:2px;background:color-mix(in srgb,var(--accent) 13%,var(--panel));box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 25%,transparent),0 12px 28px color-mix(in srgb,var(--accent) 24%,transparent);transform:translateY(-3px) scale(1.025)}
+.graph-node strong{font-size:13px;line-height:1.35;margin-top:3px}
+.graph-node .node-preview{font-size:11px;line-height:1.35;color:var(--muted);margin-top:4px;display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden}
+.node-open-hint{font-size:10px;color:var(--node);margin-top:auto;opacity:.82}
+.entity-empty{min-height:300px;display:grid;place-content:center;gap:10px;padding:32px;max-width:610px;text-align:center;margin:auto;color:var(--muted)}.entity-empty strong{font-size:16px;color:var(--text)}.entity-empty p{line-height:1.7;margin:0}
+.graph-help{position:sticky;left:8px;bottom:4px;width:max-content;max-width:calc(100% - 16px);font-size:11px;color:var(--muted);margin:8px;padding:4px 8px;background:var(--panel);border:1px solid var(--line);border-radius:7px}
+.node-detail-modal{position:fixed;z-index:1000;top:52px;right:16px;bottom:16px;width:min(440px,calc(100vw - 32px));display:block;pointer-events:none}
+.node-detail-modal.hidden{display:none}
+.detail-card{position:relative;box-sizing:border-box;width:100%;height:100%;max-height:none;overflow:auto;padding:28px;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:18px;box-shadow:0 18px 55px rgba(0,0,0,.18);pointer-events:auto;animation:detail-in .22s ease-out}
+.detail-close{position:absolute;right:13px;top:12px;width:38px;height:38px;border:0;border-radius:10px;background:var(--hover);color:var(--text);font-size:25px;line-height:1}
+.detail-card h2{font-size:24px;line-height:1.25;margin:4px 44px 14px 0;letter-spacing:-.03em}
+.detail-content{font-size:15px;line-height:1.75;white-space:pre-wrap;margin:0}
+.detail-meta{display:grid;grid-template-columns:110px 1fr;gap:9px 14px;margin-top:22px;padding-top:18px;border-top:1px solid var(--line);font-size:12px}
+.detail-meta span{color:var(--muted)}.detail-meta strong{font-weight:500;overflow-wrap:anywhere}
+.detail-relations{margin-top:20px}.detail-relations h3{font-size:13px;margin:0 0 8px}.detail-relations ul{display:grid;gap:7px;padding:0;margin:0;list-style:none}
+.detail-relations li{display:flex;gap:10px;align-items:center;padding:9px 11px;border:1px solid var(--line);border-radius:9px}.detail-relations li span{color:var(--muted);font-size:11px}.detail-relations li strong{font-size:12px}.no-relations{font-size:12px;color:var(--muted)}
+@keyframes detail-in{from{opacity:0;transform:translateX(18px)}to{opacity:1;transform:translateX(0)}}
+@media(max-width:780px){.graph{min-height:330px}.graph-toolbar{flex-wrap:wrap}.graph-toolbar span{order:2;flex-basis:100%;margin:0}.graph-stage{margin-left:0}.node-detail-modal{top:auto;right:10px;bottom:10px;width:calc(100vw - 20px);height:min(72dvh,680px)}.detail-card{padding:22px 18px}.detail-card h2{font-size:21px}}
+@media(prefers-reduced-motion:reduce){.detail-card{animation:none}.graph-node{transition:none}}

@@ -79,6 +79,11 @@ const CONTEXT_CALL_TIMEOUT_MS = configuredTimeout('CONTEXT_CALL_TIMEOUT_MS', 600
 const CONTEXT_TOKEN_BUDGET = configuredTimeout('CONTEXT_TOKEN_BUDGET', 48000, 8000, 500000);
 const CONTEXT_RECENT_MESSAGES = configuredTimeout('CONTEXT_RECENT_MESSAGES', 14, 4, 100);
 const commandApprovals = new Map();
+// Ontology sync is intentionally an explicit, observable background job. It
+// has no automatic timeout: only the user can cancel it from the knowledge UI.
+const ontologyJobs = new Map();
+const recoveredOntologyRuns = database.recoverInterruptedOntologyRuns();
+if (recoveredOntologyRuns) console.log('  • 已结束 ' + recoveredOntologyRuns + ' 个因服务重启中断的知识同步任务');
 
 function waitForCommandApproval(spec, emit, signal) {
   const id = crypto.randomUUID();
@@ -99,6 +104,7 @@ function waitForCommandApproval(spec, emit, signal) {
 }
 
 app.use(express.json({ limit: '100mb' }));
+app.get('/vendor/echarts.min.js', (req, res) => res.sendFile(path.join(__dirname, 'node_modules', 'echarts', 'dist', 'echarts.min.js')));
 app.use(express.static(path.join(__dirname, 'public')));
 app.get('/vendor/pdf.min.mjs', (req, res) => res.sendFile(require.resolve('pdfjs-dist/legacy/build/pdf.min.mjs')));
 app.get('/vendor/pdf.worker.min.mjs', (req, res) => res.sendFile(require.resolve('pdfjs-dist/legacy/build/pdf.worker.min.mjs')));
@@ -152,6 +158,98 @@ function outputText(data, responses) {
   return responses
     ? (data.output || []).filter(item => item.type === 'message').flatMap(item => item.content || []).filter(part => part.type === 'output_text').map(part => part.text).join('\n')
     : data.choices?.[0]?.message?.content;
+}
+
+function jsonObjectFromModel(text) {
+  const raw = String(text || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '');
+  try { return JSON.parse(raw); } catch {}
+  const start = raw.indexOf('{'); const end = raw.lastIndexOf('}');
+  if (start >= 0 && end > start) return JSON.parse(raw.slice(start, end + 1));
+  throw new Error('模型没有返回有效的结构化本体结果。');
+}
+
+async function callOntologyModel({ key, base, model, signal, instruction, material }) {
+  const responses = API_MODE === 'responses';
+  const messages = [{ role: 'system', content: instruction }, { role: 'user', content: material }];
+  const body = responses
+    ? { model, stream: false, input: messages.map(item => ({ role: item.role, content: [{ type: 'input_text', text: item.content }] })) }
+    : { model, stream: false, messages };
+  const upstream = await fetch(base + (responses ? '/responses' : '/chat/completions'), {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key }, body: JSON.stringify(body), signal
+  });
+  const data = await upstream.json().catch(() => ({}));
+  if (!upstream.ok) throw new Error(data.error?.message || '本体化模型请求失败（HTTP ' + upstream.status + '）。');
+  const text = outputText(data, responses);
+  if (!text) throw new Error('本体化模型没有返回内容。');
+  return jsonObjectFromModel(text);
+}
+
+function ontologyNodes(value) {
+  const items = Array.isArray(value?.nodes) ? value.nodes : [];
+  return items.map(node => ({ kind: node.kind, label: node.label, content: node.content, confidence: node.confidence,
+    source_summary: node.source_summary, relations: node.relations })).filter(node => node.label && node.content);
+}
+
+async function runOntologySync({ id, key, base, model }) {
+  const controller = ontologyJobs.get(id)?.controller;
+  const signal = controller?.signal;
+  const state = database.readState().state || {};
+  const bots = Array.isArray(state.bots) ? state.bots : [];
+  const set = changes => database.updateOntologyRun(id, changes);
+  const event = payload => database.appendOntologyEvent(id, payload);
+  try {
+    set({ status: 'running', phase: 'prepare', progress: 3, detail: '正在读取每位 Bot 的独立历史、长期记忆与已有摘要。' });
+    event({ type: 'prepare', title: '已建立同步快照', detail: '原始聊天与长期记忆仅用于归纳，不会被删除或覆盖。' });
+    const individualInstruction = '你是 StellaSmartBot 的“个人知识本体整理器”。只基于给定的某一位 Bot 独立历史、长期记忆和对话摘要，提炼稳定、可维护、对未来协作有用的知识节点。先识别其中明确可被指认的实体（人、Bot、项目、能力、目标、规则、文档或工具），为它们创建 kind 为 entity_person|entity_bot|entity_project|entity_capability|entity_goal|entity_policy|entity_document|entity_tool 的节点；再创建偏好、事实、决策等陈述节点，并通过 relations 关联到实体。不得猜测，不得把临时情绪、一次性闲聊、密码、密钥或敏感个人信息写入节点。不得声称了解其他 Bot 的私有记忆。只输出严格 JSON：{"nodes":[{"kind":"entity_person|entity_bot|entity_project|entity_capability|entity_goal|entity_policy|entity_document|entity_tool|preference|work_style|relationship|knowledge|goal|decision|skill|collaboration","label":"不超过30字","content":"简洁、可验证的说明","confidence":0到1,"source_summary":"依据概述","relations":[{"label":"相关节点标题","type":"supports|depends_on|contrasts|relates_to|has_attribute|participates_in"}]}]}。最多 24 个节点，其中实体节点最多 10 个；不输出推理过程或 Markdown。';
+    const summaries = [];
+    for (let index = 0; index < bots.length; index++) {
+      if (signal?.aborted) throw new Error('同步已由用户取消。');
+      const bot = bots[index];
+      const memory = database.listBotMemories(bot.id);
+      const conversation = database.getBotConversation(bot.id) || { messages: [], summary: null };
+      const messages = conversation.messages.slice(-120).map(item => ({ role: item.role, content: String(contentText(item.content) || '').slice(0, 2000) }));
+      set({ phase: 'individual', progress: 5 + Math.round(index / Math.max(1, bots.length) * 60), detail: '正在由 ' + bot.name + ' 整理她自己的持续记忆。' });
+      event({ type: 'bot_started', botId: bot.id, title: bot.name + ' 正在归纳个人本体', detail: '识别稳定偏好、工作方式、关系连续性与可复用知识。' });
+      const material = JSON.stringify({ bot: { name: bot.name, role: bot.role, traits: bot.personalityTraits, office: bot.officeName, growth: bot.growthSummary },
+        long_term_memories: memory.map(item => ({ category: item.category, content: item.content, updatedAt: item.updatedAt })),
+        conversation_summary: conversation.summary?.summary || '', recent_messages: messages });
+      const parsed = await callOntologyModel({ key, base, model, signal, instruction: individualInstruction, material });
+      const nodes = ontologyNodes(parsed);
+      const count = database.replaceOntologyMemories('bot', bot.id, id, nodes);
+      // 只将 Bot 主动整理过的本体摘要带入团队白板；不会把原始私有聊天直接交给其他 Bot。
+      const compact = nodes.slice(0, 18).map(node => ({ kind: node.kind, label: node.label, content: String(node.content || '').slice(0, 420), confidence: node.confidence, relations: node.relations || [] }));
+      summaries.push({ botId: bot.id, name: bot.name, role: bot.role, nodes: compact });
+      event({ type: 'bot_completed', botId: bot.id, title: bot.name + ' 已完成个人本体归纳', detail: '已整理 ' + count + ' 个可维护节点。', nodes: compact.map(node => node.label) });
+    }
+    if (signal?.aborted) throw new Error('同步已由用户取消。');
+    set({ phase: 'collective_review', progress: 70, detail: '全体 Bot 正在审阅团队本体白板，提出保留、合并与分歧意见。' });
+    event({ type: 'collective_review_started', title: '全员共同整理已开始', detail: '每位 Bot 只审阅所有成员已主动提供的本体摘要；原始私有聊天不会在团队中传递。' });
+    const teamBoard = { team_ontology_summaries: summaries };
+    const contributions = [];
+    for (let index = 0; index < bots.length; index++) {
+      if (signal?.aborted) throw new Error('同步已由用户取消。');
+      const bot = bots[index];
+      set({ phase: 'collective_review', progress: 70 + Math.round(index / Math.max(1, bots.length) * 18), detail: bot.name + ' 正在审阅全队本体并提出协作整理意见。' });
+      event({ type: 'collective_reviewer_started', botId: bot.id, title: bot.name + ' 正在参与集体整理', detail: '检查本体覆盖、重复、冲突、证据和待确认事项。' });
+      const reviewInstruction = '你是 StellaSmartBot 团队成员“' + bot.name + '”（' + (bot.role || '团队成员') + '）。现在在共同知识白板前审阅全队已获授权的本体摘要。请从你的岗位视角提出应进入集体智慧的完整且可维护的节点：先确认核心实体（人、Bot、项目、能力、目标、规则、文档、工具）是否被完整且不重复地表达，再保留关键事实、合并重复项、标注共识/分歧/待确认及依赖关系。不得引用或猜测任何白板外的私人聊天。只输出严格 JSON：{"nodes":[{"kind":"entity_person|entity_bot|entity_project|entity_capability|entity_goal|entity_policy|entity_document|entity_tool|shared_knowledge|collective_principle|collaboration_pattern|user_preference|open_question|decision|goal|skill","label":"不超过30字","content":"可执行结论，并标明共识、分歧或待确认","confidence":0到1,"source_summary":"引用的 Bot 与节点标题","relations":[{"label":"相关节点标题","type":"supports|depends_on|contrasts|relates_to|has_attribute|participates_in"}]}]}。最多10个节点，不输出推理过程或 Markdown。';
+      const reviewed = await callOntologyModel({ key, base, model, signal, instruction: reviewInstruction, material: JSON.stringify({ reviewer: { name: bot.name, role: bot.role }, team_board: teamBoard }) });
+      const reviewNodes = ontologyNodes(reviewed);
+      contributions.push({ botId: bot.id, name: bot.name, nodes: reviewNodes });
+      event({ type: 'collective_reviewer_completed', botId: bot.id, title: bot.name + ' 已提交整理意见', detail: '提出 ' + reviewNodes.length + ' 条可共享知识建议。', nodes: reviewNodes.slice(0, 10).map(node => node.label) });
+    }
+    set({ phase: 'collective_synthesis', progress: 90, detail: '正在汇总全体 Bot 的审阅意见，形成完整的集体智慧。' });
+    event({ type: 'collective_synthesis_started', title: '正在汇总全员意见', detail: '保留覆盖面、关系、分歧和来源，而不是压缩成少量概括。' });
+    const collectiveInstruction = '你是 StellaSmartBot 团队的协作记录员。基于全体 Bot 主动提供的本体白板以及每位成员的审阅意见，形成完整、可维护、可追溯的“集体智慧”。先输出 8 至 15 个核心实体：人、Bot、项目、能力、目标、规则、文档或工具；实体必须去重，label 是标准名称，kind 使用 entity_person|entity_bot|entity_project|entity_capability|entity_goal|entity_policy|entity_document|entity_tool。再输出与这些实体相连的属性、行动、决策、证据、依赖和分歧节点。覆盖全队重要目标、决策、用户偏好、可复用知识、能力、协作方式、依赖、明确分歧和待确认事项；合并真正重复的内容，但不能因压缩而遗漏重要主题。不得编造共识，不得泄露或反推任何未提供的私人原始对话。只输出严格 JSON：{"nodes":[{"kind":"entity_person|entity_bot|entity_project|entity_capability|entity_goal|entity_policy|entity_document|entity_tool|collective_principle|shared_knowledge|collaboration_pattern|user_preference|open_question|decision|goal|skill","label":"不超过30字","content":"实体说明或可执行的共同结论；标明共识、分歧或待确认","confidence":0到1,"source_summary":"涉及哪些 Bot 的何种本体摘要/审阅意见","relations":[{"label":"相关节点标题","type":"supports|depends_on|contrasts|relates_to|has_attribute|participates_in|derived_from"}]}]}。目标 36 至 52 个节点；其中核心实体为 8 至 15 个；仅在材料不足时少于36个。不输出推理过程或 Markdown。';
+    const collective = await callOntologyModel({ key, base, model, signal, instruction: collectiveInstruction, material: JSON.stringify({ team_board: teamBoard, bot_review_contributions: contributions }) });
+    const collectiveNodes = ontologyNodes(collective);
+    const collectiveCount = database.replaceOntologyMemories('collective', null, id, collectiveNodes);
+    event({ type: 'collective_completed', title: '集体智慧已蒸馏完成', detail: '全体 Bot 共同整理后，已形成 ' + collectiveCount + ' 个可共享的团队本体节点。', nodes: collectiveNodes.slice(0, 12).map(node => node.label) });
+    set({ status: 'completed', phase: 'complete', progress: 100, detail: '同步完成：个人本体与集体智慧均已更新。', result: { botCount: bots.length, collectiveCount } });
+  } catch (error) {
+    const cancelled = signal?.aborted || /用户取消/.test(error.message);
+    set({ status: cancelled ? 'cancelled' : 'failed', phase: cancelled ? 'cancelled' : 'failed', detail: cancelled ? '已取消同步；此前完成的本体结果仍保留。' : '同步未完成：' + error.message, error: cancelled ? null : error.message });
+    event({ type: cancelled ? 'cancelled' : 'error', title: cancelled ? '同步已取消' : '同步遇到问题', detail: cancelled ? '此前完成的阶段可保留并在知识空间查看。' : error.message });
+  } finally { ontologyJobs.delete(id); }
 }
 
 function normalizeTaskRoute(value, originalText) {
@@ -483,6 +581,51 @@ app.delete('/api/bot-memories', (req, res) => {
 });
 app.delete('/api/bot-memories/:id', (req, res) => res.json({ ok: database.deleteBotMemory(req.params.id) }));
 app.get('/api/routines/:id/runs', (req, res) => res.json({ runs: database.recentRoutineRuns(req.params.id) }));
+
+// ---------------------------------------------------------------------------
+// Knowledge space — explicit ontology sync. The derived ontology is separate
+// from raw memory, so users can inspect it without sacrificing history.
+// ---------------------------------------------------------------------------
+app.get('/api/knowledge-space', (req, res) => {
+  const state = database.readState().state || {};
+  const bots = (state.bots || []).map(bot => ({ id: bot.id, name: bot.name, role: bot.role, color: bot.color, avatarShape: bot.avatarShape, officeName: bot.officeName }));
+  const ontology = database.listOntologyMemories();
+  res.json({ bots, ontology, runs: database.listOntologyRuns(16) });
+});
+app.get('/api/knowledge-space/sync/:id', (req, res) => {
+  const run = database.getOntologyRun(req.params.id);
+  if (!run) return res.status(404).json({ error: { message: '未找到该同步任务。' } });
+  res.json({ run });
+});
+app.post('/api/knowledge-space/sync', (req, res) => {
+  const key = apiKeyFrom(req);
+  if (!key) return res.status(401).json({ error: { message: '请先在设置中配置模型 API Key，再开始知识同步。' } });
+  const state = database.readState().state || {};
+  if (!Array.isArray(state.bots) || !state.bots.length) return res.status(400).json({ error: { message: '至少需要一位 Bot 才能同步知识。' } });
+  const active = database.listOntologyRuns(20).find(run => run.status === 'queued' || run.status === 'running');
+  if (active) return res.status(409).json({ error: { message: '已有知识同步正在进行。', runId: active.id }, run: active });
+  const id = 'ontology_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 9);
+  const run = database.createOntologyRun(id);
+  const controller = new AbortController();
+  ontologyJobs.set(id, { controller });
+  setImmediate(() => runOntologySync({ id, key, base: baseUrlFrom(req), model: typeof req.body?.model === 'string' && req.body.model.trim() ? req.body.model.trim() : (ROUTER_MODEL || 'deepseek-v4-pro-ga-260813') }));
+  res.status(202).json({ run });
+});
+app.post('/api/knowledge-space/sync/:id/cancel', (req, res) => {
+  const job = ontologyJobs.get(req.params.id);
+  if (!job) {
+    const run = database.getOntologyRun(req.params.id);
+    if (!run) return res.status(404).json({ error: { message: '未找到该同步任务。' } });
+    if (run.status === 'queued' || run.status === 'running') {
+      const resolved = database.updateOntologyRun(req.params.id, { status: 'cancelled', phase: 'interrupted', detail: '同步执行器已不在运行（可能因服务重启）；已结束此状态，可重新发起同步。', error: null });
+      database.appendOntologyEvent(req.params.id, { type: 'cancelled', title: '已结束中断的同步', detail: '执行器已不在运行，未完成部分未写入；已有知识不会删除。' });
+      return res.json({ ok: true, run: resolved, recovered: true });
+    }
+    return res.status(409).json({ error: { message: '此同步已结束。' }, run });
+  }
+  job.controller.abort();
+  res.json({ ok: true });
+});
 
 // ---------------------------------------------------------------------------
 // POST /api/chat — proxy chat-completions or adapt to the Responses API.

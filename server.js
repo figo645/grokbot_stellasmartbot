@@ -12,6 +12,7 @@ const path = require('path');
 const { transcribeAudio, createRealtimeProxy } = require('./voice-service');
 const { WebSocketServer } = require('ws');
 const { generateAnnualReport } = require('./annual-report');
+const { runAnnualReportTrigger } = require('./annual-report-scheduler');
 const { collaborate, validateTeam } = require('./collaboration');
 const database = require('./database');
 const { nextRunAt } = require('./scheduler');
@@ -168,20 +169,28 @@ function jsonObjectFromModel(text) {
   throw new Error('模型没有返回有效的结构化本体结果。');
 }
 
-async function callOntologyModel({ key, base, model, signal, instruction, material }) {
-  const responses = API_MODE === 'responses';
-  const messages = [{ role: 'system', content: instruction }, { role: 'user', content: material }];
+async function callModelText({ key, base, model, mode = API_MODE, signal, instruction, material, images = [] }) {
+  const responses = mode === 'responses';
+  const userContent = images.length
+    ? (responses ? [{ type: 'input_text', text: material }, ...images.map(image => ({ type: 'input_image', image_url: image.url }))]
+      : [{ type: 'text', text: material }, ...images.map(image => ({ type: 'image_url', image_url: { url: image.url } }))])
+    : material;
+  const messages = [{ role: 'system', content: instruction }, { role: 'user', content: userContent }];
   const body = responses
-    ? { model, stream: false, input: messages.map(item => ({ role: item.role, content: [{ type: 'input_text', text: item.content }] })) }
+    ? { model, stream: false, input: messages.map(item => ({ role: item.role, content: Array.isArray(item.content) ? item.content : [{ type: 'input_text', text: item.content }] })) }
     : { model, stream: false, messages };
   const upstream = await fetch(base + (responses ? '/responses' : '/chat/completions'), {
     method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key }, body: JSON.stringify(body), signal
   });
   const data = await upstream.json().catch(() => ({}));
-  if (!upstream.ok) throw new Error(data.error?.message || '本体化模型请求失败（HTTP ' + upstream.status + '）。');
+  if (!upstream.ok) throw new Error(data.error?.message || '模型请求失败（HTTP ' + upstream.status + '）。');
   const text = outputText(data, responses);
-  if (!text) throw new Error('本体化模型没有返回内容。');
-  return jsonObjectFromModel(text);
+  if (!text) throw new Error('模型没有返回内容。');
+  return text;
+}
+
+async function callOntologyModel(options) {
+  return jsonObjectFromModel(await callModelText(options));
 }
 
 function ontologyNodes(value) {
@@ -260,6 +269,7 @@ function normalizeTaskRoute(value, originalText) {
   if (image.generate === true && !specialists.includes('image_generation')) specialists.push('image_generation');
   return {
     primary: 'chat', specialists,
+    skillIds: Array.isArray(value?.skill_ids) ? [...new Set(value.skill_ids.filter(id => typeof id === 'string'))].slice(0, 4) : [],
     image: {
       generate: specialists.includes('image_generation'),
       prompt: typeof image.prompt === 'string' && image.prompt.trim() ? image.prompt.trim().slice(0, 12000) : originalText,
@@ -429,8 +439,20 @@ app.get('/api/knowledge/ingestions/:runId', async (req, res) => {
 });
 
 app.get('/api/state', (req, res) => res.json(database.readState()));
-app.get('/api/annual-reports', (_req, res) => res.json({ reports: database.listAnnualReports() }));
+app.get('/api/annual-reports', (_req, res) => {
+  const currentYear = Number(new Intl.DateTimeFormat('en', { year: 'numeric', timeZone: 'Asia/Shanghai' }).format(new Date()));
+  const dueAt = Date.UTC(currentYear + 1, 0, 1, 0, 5) - 8 * 60 * 60 * 1000;
+  const nextTrigger = database.ensureAnnualReportTrigger(currentYear, dueAt);
+  res.json({ reports: database.listAnnualReports(), nextTrigger });
+});
 const annualJobs = new Map();
+const activeChatJobs = new Map();
+app.post('/api/chat/:id/cancel', (req, res) => {
+  const controller = activeChatJobs.get(req.params.id);
+  if (!controller) return res.status(404).json({ error: { message: '聊天任务已完成或不存在。' } });
+  controller.abort();
+  res.json({ ok: true });
+});
 function reportSource(state, year) {
   const selectedTeam = state.teams.find(team => team.id === state.activeTeam);
   const botIds = selectedTeam?.botIds;
@@ -462,13 +484,62 @@ function launchAnnualReport(id, report, input, key, req) {
       activity.workers = workers || []; activity.discussion = discussion || []; activity.checkpoint = nextCheckpoint || checkpoint;
       database.updateAnnualReport(id, job.pauseRequested ? 'pause_requested' : 'generating', message, null, null, activity);
     }
-  }).then(data => database.updateAnnualReport(id, 'completed', '年度惊喜已准备好', data, null, { workers: [], discussion: data.discussion, checkpoint: { ...checkpoint, finalData: data } }))
+  }).then(data => {
+    database.updateAnnualReport(id, 'completed', '年度惊喜已准备好', data, null, { workers: [], discussion: data.discussion, checkpoint: { ...checkpoint, finalData: data } });
+    if (Number.isInteger(source.yearEndTriggerYear)) database.finishAnnualReportTrigger(source.yearEndTriggerYear, 'completed', id, null);
+  })
     .catch(error => {
       const current = database.getAnnualReport(id);
       if (job.pauseRequested || error.name === 'AbortError') database.updateAnnualReport(id, 'paused', '已暂停；可以从刚才的讨论继续。', null, null, { workers: [], discussion: current?.discussion || activity.discussion, checkpoint });
       else { console.error('年度报告失败：' + error.message); database.updateAnnualReport(id, 'failed', '报告生成未完成', null, error.message, { workers: [], discussion: current?.discussion || activity.discussion, checkpoint }); }
+      if (Number.isInteger(source.yearEndTriggerYear) && !job.pauseRequested) database.finishAnnualReportTrigger(source.yearEndTriggerYear, 'failed', id, error.message);
     }).finally(() => annualJobs.delete(id));
 }
+
+let annualReportSchedulerBusy = false;
+async function runYearEndAnnualReportScheduler() {
+  if (annualReportSchedulerBusy) return;
+  annualReportSchedulerBusy = true;
+  try {
+    if (!process.env.XAI_API_KEY) return; // Browser-only keys cannot run a durable server-side annual job.
+    const configuredState = database.readState().state;
+    if (!configuredState?.bots?.some(bot => bot.isDirector)) return; // Keep the trigger pending until a director is configured.
+    const result = await runAnnualReportTrigger({ database, timezone: 'Asia/Shanghai', start: ({ year, trigger }) => {
+      const state = database.readState().state;
+      const director = state?.bots?.find(bot => bot.isDirector && !bot.archivedAt);
+      if (!director) throw new Error('跨年报告尚未触发：请先设置一位总监机器人。');
+      if (trigger.reportId) {
+        const existing = database.getAnnualReport(trigger.reportId, true);
+        if (existing?.status === 'completed') return { id: existing.id, completed: true };
+        if (existing && ['paused', 'failed'].includes(existing.status) && existing.source) {
+          database.updateAnnualReport(existing.id, 'generating', '跨年定时触发：正在恢复此前的讨论…', null, null, { workers: [], discussion: existing.discussion, checkpoint: existing.checkpoint });
+          launchAnnualReport(existing.id, existing, { source: existing.source, checkpoint: existing.checkpoint }, process.env.XAI_API_KEY, null);
+          return { id: existing.id, resumed: true };
+        }
+        if (existing && ['generating', 'pause_requested'].includes(existing.status)) return { id: existing.id };
+      }
+      const id = 'annual_year_end_' + year;
+      const alreadyCreated = database.getAnnualReport(id, true);
+      if (alreadyCreated) {
+        database.finishAnnualReportTrigger(year, alreadyCreated.status === 'completed' ? 'completed' : 'running', id, alreadyCreated.error);
+        if (alreadyCreated.status === 'paused' && alreadyCreated.source) {
+          database.updateAnnualReport(id, 'generating', '跨年定时触发：正在恢复此前的讨论…', null, null, { workers: [], discussion: alreadyCreated.discussion, checkpoint: alreadyCreated.checkpoint });
+          launchAnnualReport(id, alreadyCreated, { source: alreadyCreated.source, checkpoint: alreadyCreated.checkpoint }, process.env.XAI_API_KEY, null);
+        }
+        return { id, resumed: alreadyCreated.status === 'paused', completed: alreadyCreated.status === 'completed' };
+      }
+      const source = reportSource(state, year);
+      source.base = DEFAULT_BASE; source.model = state.settings?.model || ROUTER_MODEL || 'deepseek-v4-pro-ga-260813'; source.yearEndTriggerYear = year;
+      database.createAnnualReport(id, year, director.id, source);
+      launchAnnualReport(id, database.getAnnualReport(id), { source, checkpoint: {} }, process.env.XAI_API_KEY, null);
+      return { id };
+    } });
+    if (result.status !== 'not-due' && !['started', 'resumed', 'completed', 'running', 'pending', 'deferred'].includes(result.status)) console.warn('  ✗ 年度报告跨年触发：' + (result.error || result.status));
+  } catch (error) { console.error('  ✗ 年度报告跨年调度错误：' + error.message); }
+  finally { annualReportSchedulerBusy = false; }
+}
+setTimeout(runYearEndAnnualReportScheduler, 1200);
+setInterval(runYearEndAnnualReportScheduler, 60000);
 app.get('/api/annual-reports/:id', (req, res) => {
   const report = database.getAnnualReport(req.params.id);
   if (!report) return res.status(404).json({ error: { message: '年度报告不存在' } });
@@ -519,6 +590,72 @@ app.post('/api/state', (req, res) => {
   } catch (error) {
     res.status(400).json({ error: { message: error.message } });
   }
+});
+app.get('/api/skills', (_req, res) => res.json({ skills: database.listSkills() }));
+app.get('/api/task-workflows/:id', (req, res) => {
+  const workflow = database.getTaskWorkflow(req.params.id);
+  if (!workflow) return res.status(404).json({ error: { message: '任务工作流记录不存在。' } });
+  res.json({ workflow });
+});
+app.get('/api/skills/:id/versions', (req, res) => {
+  if (!database.getSkill(req.params.id)) return res.status(404).json({ error: { message: 'Skill 不存在。' } });
+  res.json({ versions: database.skillVersions(req.params.id) });
+});
+app.post('/api/skills/:id/rollback/:version', (req, res) => {
+  try {
+    const skill = database.rollbackSkill(req.params.id, Number(req.params.version));
+    if (!skill) return res.status(404).json({ error: { message: '找不到该版本。' } });
+    res.json({ skill });
+  } catch (error) { res.status(400).json({ error: { message: error.message } }); }
+});
+app.post('/api/skills', (req, res) => {
+  try { res.status(201).json({ skill: database.createSkill(req.body || {}) }); }
+  catch (error) { res.status(400).json({ error: { message: error.message } }); }
+});
+app.put('/api/skills/:id', (req, res) => {
+  try {
+    const skill = database.updateSkill(req.params.id, req.body || {}, req.body?.status && req.body.status !== 'draft' ? req.body.status : 'updated');
+    if (!skill) return res.status(404).json({ error: { message: 'Skill 不存在。' } });
+    res.json({ skill });
+  } catch (error) { res.status(400).json({ error: { message: error.message } }); }
+});
+app.delete('/api/skills/:id', (req, res) => {
+  const skill = database.getSkill(req.params.id);
+  if (skill?.isSystem) return res.status(403).json({ error: { message: '系统默认 Skill 不可删除，但可以编辑或停用。' } });
+  if (!database.deleteSkill(req.params.id)) return res.status(404).json({ error: { message: 'Skill 不存在。' } });
+  res.json({ ok: true });
+});
+app.post('/api/skills/draft', async (req, res) => {
+  const material = typeof req.body?.material === 'string' ? req.body.material.trim() : '';
+  const images = Array.isArray(req.body?.images) ? req.body.images.filter(image => image && typeof image.url === 'string' && /^data:image\/(?:png|jpeg|webp);base64,/i.test(image.url)).slice(0, 8) : [];
+  if (material.length < 80 && !images.length) return res.status(400).json({ error: { message: '请提供至少 80 个字符的范例内容或添加图片材料。' } });
+  if (material.length > 180000) return res.status(413).json({ error: { message: '提炼材料过长，请分批提交（单次最多 180,000 字符）。' } });
+  if (images.some(image => image.url.length > 18 * 1024 * 1024)) return res.status(413).json({ error: { message: '单张参考图片过大，请先压缩或裁剪。' } });
+  const key = apiKeyFrom(req);
+  if (!key) return res.status(401).json({ error: { message: '请先配置模型 API Key。' } });
+  const nameHint = String(req.body?.name || '').trim().slice(0, 100);
+  if (images.length && !VISION_MODEL) return res.status(503).json({ error: { message: '当前未配置视觉模型，无法从图片 / PPT 截图提炼版式、颜色和关系。请配置 VISION_MODEL / VISION_API_KEY 后重试；文本范例仍可正常提炼。' } });
+  const instruction = '你是 StellaSmartBot 的 Skill 设计师。根据用户提供的范例材料，提炼一份可复用、可执行、范围明确的候选 Skill。区分材料明确支持的规则与推断；不要编造普遍有效性，不要把样例事实当通用规则。来源摘要应说明材料能支持什么、不能支持什么。Skill 指令应包含任务目标、适用条件、执行步骤、质量标准和不确定性处理；检查清单应短且可验证。若有图片，分析版面、色彩、层级、图表和元素关系，不要只做 OCR。只输出 JSON：{"name":"简洁能力名","description":"适用任务与价值","instructions":"可直接交给模型执行的详细工作规范","checklist":["可验证检查项"],"tags":["任务标签"],"sourceSummary":"材料特征、提炼依据和局限"}。名称最多100字，描述最多1000字，指令最多30000字，检查项不超过15条，标签不超过12个。不得输出 Markdown。';
+  try {
+    const model = images.length ? VISION_MODEL : String(req.body?.model || '').trim() || database.readState().state?.settings?.model || ROUTER_MODEL || 'deepseek-v4-pro-ga-260813';
+    const draft = await callOntologyModel({ key: images.length ? (process.env.VISION_API_KEY || key) : key, base: images.length ? VISION_BASE : baseUrlFrom(req), mode: images.length ? VISION_API_MODE : API_MODE, model, instruction, material: (nameHint ? '用户期望的 Skill 名称：' + nameHint + '\n\n' : '') + (material || '请根据附带图片提炼可复用的视觉工作方法。'), images });
+    const sourceType = ['chat', 'file', 'url', 'manual'].includes(req.body?.sourceType) ? req.body.sourceType : 'manual';
+    res.json({ draft: { ...draft, ...(nameHint ? { name: draft.name || nameHint } : {}), scope: 'all', botIds: [], status: 'draft', sourceType, sourceRef: String(req.body?.sourceRef || '').slice(0, 500) } });
+  } catch (error) { res.status(502).json({ error: { message: 'Skill 提炼失败：' + error.message } }); }
+});
+app.post('/api/skills/test', async (req, res) => {
+  const candidate = req.body?.skill || {};
+  const skill = { name: String(candidate.name || '').slice(0, 100), description: String(candidate.description || '').slice(0, 1000), instructions: String(candidate.instructions || '').slice(0, 30000), checklist: Array.isArray(candidate.checklist) ? candidate.checklist.filter(item => typeof item === 'string').slice(0, 30) : [] };
+  if (!skill.name || !skill.instructions) return res.status(400).json({ error: { message: '测试前请先填写 Skill 名称和执行方法。' } });
+  const task = typeof req.body?.task === 'string' ? req.body.task.trim() : '';
+  if (!task || task.length > 12000) return res.status(400).json({ error: { message: '请输入 1–12,000 字符的测试任务。' } });
+  const key = apiKeyFrom(req);
+  if (!key) return res.status(401).json({ error: { message: '请先配置模型 API Key。' } });
+  try {
+    const testPrompt = '你正在测试一个尚未发布的候选 Skill「' + skill.name + '」。严格按 Skill 指令完成用户任务。任务完成后附上简短的检查清单结果，标注无法验证的部分。\n\nSkill 描述：\n' + skill.description + '\n\nSkill 指令：\n' + skill.instructions + '\n\n检查清单：\n' + skill.checklist.map(item => '- ' + item).join('\n');
+    const answer = await callModelText({ key, base: baseUrlFrom(req), model: String(req.body?.model || '').trim() || database.readState().state?.settings?.model || 'deepseek-v4-pro-ga-260813', instruction: testPrompt, material: task });
+    res.json({ result: answer });
+  } catch (error) { res.status(502).json({ error: { message: 'Skill 测试失败：' + error.message } }); }
 });
 app.get('/api/teams', (req, res) => res.json({ teams: database.listTeams(), activeTeam: database.readState().state?.activeTeam || null }));
 app.post('/api/teams', (req, res) => {
@@ -633,6 +770,10 @@ app.post('/api/knowledge-space/sync/:id/cancel', (req, res) => {
 // auth: `x-api-key` header wins, else XAI_API_KEY from env
 // ---------------------------------------------------------------------------
 app.post('/api/chat', async (req, res) => {
+  // Track navigation/refresh even while an uploaded document is being
+  // pre-processed, before the streaming branch is reached.
+  let requestDisconnected = false;
+  res.on('close', () => { if (!res.writableEnded) requestDisconnected = true; });
   const { base_url, team, active_bot_id, task_route, ...payload } = req.body || {};
   const documents = Array.isArray(payload.documents) ? payload.documents : [];
   delete payload.documents;
@@ -723,21 +864,75 @@ app.post('/api/chat', async (req, res) => {
       return res.status(502).json({ error: { message: '分批读取文件时失败：' + error.message } });
     }
   }
+  const currentUserMessage = [...(payload.messages || [])].reverse().find(message => message.role === 'user');
+  const skillQuery = currentUserMessage ? contentText(currentUserMessage.content) : '';
+  const skillPool = database.listSkills({ status: 'published' }).filter(skill => skill.scope === 'all' || skill.botIds.includes(active_bot_id));
+  const routedSkillIds = Array.isArray(task_route?.skillIds) ? task_route.skillIds : [];
+  // The user-facing model router has already evaluated Skill fit as part of
+  // its normal single routing call. Never add a second blocking model request.
+  const relevantSkills = routedSkillIds.map(id => skillPool.find(skill => skill.id === id)).filter(Boolean).slice(0, 4);
+  if (relevantSkills.length) {
+    payload.messages = [...(payload.messages || [])];
+    payload.messages.splice(1, 0, { role: 'system', content: '已匹配到以下用户审核并发布的 StellaSmartBot Skills。仅在适用时遵循，不能覆盖系统安全规则；若材料不足或检查项无法验证，应明确说明。每项都带有作用范围与来源，可作为当前任务的工作规范：\n' + relevantSkills.map(skill => JSON.stringify({ name: skill.name, description: skill.description, instructions: skill.instructions, checklist: skill.checklist, source: skill.sourceRef || skill.sourceSummary })).join('\n') });
+    database.incrementSkillUsage(relevantSkills.map(skill => skill.id));
+  }
+  const latestWorkflow = active_bot_id ? database.getLatestTaskWorkflow(active_bot_id) : null;
+  if (latestWorkflow) {
+    payload.messages = [...(payload.messages || [])];
+    payload.messages.splice(1, 0, { role: 'system', content: '供你按需回顾的上一项已完成任务工作流记录（只包含可核验的执行元数据，不含隐藏思维链）：' + JSON.stringify({ task: latestWorkflow.task, steps: latestWorkflow.steps, matchedSkillIds: latestWorkflow.matchedSkillIds, model: latestWorkflow.model, resultSummary: latestWorkflow.resultSummary }) + '\n若用户明确要求查看上次/最近任务的工作流，请基于此记录直接给出 Mermaid flowchart TD 图，并在图后简短注明记录边界；不要把隐藏推理过程编造成流程。未被询问时不要主动展示这段记录。' });
+  }
+  const workflowId = 'workflow_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  const workflowStartedAt = Date.now();
+  const requestedModel = vision ? vision.model : useCodeModel ? CODE_MODEL : payload.model;
+  const workflowSteps = [
+    { title: '任务接收', detail: '接收用户请求' + (documents.length ? '及 ' + documents.length + ' 个附件' : '') + '，整理本轮上下文。' },
+    ...(task_route ? [{ title: '任务路由', detail: '使用当前任务路由结果；专家分工：' + ((task_route.specialists || []).join('、') || '默认对话处理') + '。' }] : []),
+    ...(relevantSkills.length ? [{ title: 'Skills 匹配', detail: '匹配并注入 ' + relevantSkills.length + ' 个已发布 Skill：' + relevantSkills.map(skill => skill.name).join('、') + '。' }] : [{ title: 'Skills 匹配', detail: '检查已发布 Skill 池，本轮未命中适用 Skill。' }]),
+    ...(documents.length ? [{ title: '材料处理', detail: '附件进入文件解析/分段处理链路，再与用户问题一并提交模型。' }] : []),
+    { title: vision ? '视觉模型分析' : useCodeModel ? 'Coding 模型处理' : '主模型执行', detail: '通过配置的 ' + (requestedModel || '当前模型') + ' 生成任务结果。' },
+    { title: '结果交付', detail: '将本轮模型输出返回到对话。工作流记录不包含模型隐藏思维链。' }
+  ];
+  let workflowFailed = false;
+  const addWorkflowStep = (title, detail) => { if (!workflowSteps.some(step => step.title === title && step.detail === detail)) { const index = workflowSteps.findIndex(step => step.title === '结果交付'); workflowSteps.splice(index < 0 ? workflowSteps.length : index, 0, { title, detail: String(detail || '').slice(0, 500) }); } };
+  const saveWorkflow = result => database.recordTaskWorkflow({ id: workflowId, botId: active_bot_id || '', botName: database.readState().state?.bots?.find(bot => bot.id === active_bot_id)?.name || '', task: skillQuery, status: result && !workflowFailed ? 'completed' : 'failed', steps: workflowSteps, matchedSkillIds: relevantSkills.map(skill => skill.id), resultSummary: result || '', model: requestedModel, startedAt: workflowStartedAt, finishedAt: Date.now() });
   if (team) {
     try { validateTeam(team, active_bot_id); } catch (err) { return res.status(400).json({ error: { message: err.message } }); }
     const ac = new AbortController();
-    let clientDisconnected = false;
-    res.on('close', () => { if (!res.writableEnded) { clientDisconnected = true; ac.abort(); } });
-    res.set({ 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no' });
+    const chatJobId = 'chat_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+    activeChatJobs.set(chatJobId, ac);
+    let clientDisconnected = requestDisconnected;
+    let detachedText = '';
+    // Leaving Home closes the SSE connection, but must not cancel the team's
+    // work. The collaboration continues and its final answer is persisted.
+    res.on('close', () => { if (!res.writableEnded) clientDisconnected = true; });
+    res.set({ 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no', 'X-Chat-Job-Id': chatJobId, 'X-Task-Workflow-Id': workflowId });
     res.flushHeaders();
-    const emit = event => { if (!res.destroyed) res.write('data: ' + JSON.stringify(event) + '\n\n'); };
+    const emit = event => {
+      if (event?.choices?.[0]?.delta?.content) detachedText += event.choices[0].delta.content;
+      if (event?.workspaceCommand) addWorkflowStep('本地工作区操作', '发生了需用户授权或已完成的工作区命令；具体命令内容不写入工作流摘要。');
+      if (event?.meeting) addWorkflowStep('Bot 协作讨论', '本轮包含团队会议事件，发言过程保留在对话记录中。');
+      if (event?.error) workflowFailed = true;
+      if (!res.destroyed && !clientDisconnected) res.write('data: ' + JSON.stringify(event) + '\n\n');
+    };
     const heartbeat = setInterval(() => { if (!res.destroyed) res.write(': keepalive\n\n'); }, 15000);
     try {
       await collaborate({ team, activeId: active_bot_id, messages: payload.messages || [], model: vision ? vision.model : useCodeModel ? CODE_MODEL : payload.model, base, key, mode: vision ? vision.mode : useCodeModel ? CODE_API_MODE : API_MODE, signal: ac.signal, emit, memories: database.searchMemories, botMemories: database.searchBotMemories, conversationForBot: database.getBotConversation, tasksForBot: database.workItemsForBot, createBotTask: database.createBotTask, updateBotTask: database.updateBotTask, saveMemory: database.saveMemory, saveBotMemory: database.saveBotMemory, updateBotPresence: database.updateBotPresence, updateBotWorkspaceProfile: database.updateBotWorkspaceProfile, forgetMemory: database.deleteMemory, webSearch: !vision && !useCodeModel, workspace: workspaceTools() });
     } catch (err) {
+      workflowFailed = true;
       if (!clientDisconnected) emit({ error: { message: err.message } });
     }
-    finally { clearInterval(heartbeat); if (!res.destroyed) res.end('data: [DONE]\n\n'); }
+    finally {
+      clearInterval(heartbeat);
+      const workflow = saveWorkflow(detachedText || '团队协作已结束；详细过程见本轮团队消息。');
+      if (!res.destroyed && !clientDisconnected) res.write('data: ' + JSON.stringify({ taskWorkflow: { id: workflow.id } }) + '\n\n');
+      if (clientDisconnected && detachedText) {
+        const user = [...(payload.messages || [])].reverse().find(message => message.role === 'user');
+        const userText = typeof user?.content === 'string' ? user.content : '';
+        if (active_bot_id && userText) database.appendDetachedChat(active_bot_id, userText, detachedText);
+      }
+      if (!res.destroyed) res.end('data: [DONE]\n\n');
+      activeChatJobs.delete(chatJobId);
+    }
     return;
   }
   const useResponses = (vision ? vision.mode : useCodeModel ? CODE_API_MODE : API_MODE) === 'responses';
@@ -749,10 +944,14 @@ app.post('/api/chat', async (req, res) => {
   } : payload;
   if (payload.temperature !== undefined && !useResponses) requestBody.temperature = payload.temperature;
 
-  // Abort the upstream request only when the client truly disconnects.
-  // (req's 'close' fires as soon as the body is consumed — not a disconnect signal.)
+  // A page navigation closes the SSE client, but the model request is still a
+  // user task. Keep reading it and persist the completed turn for the next page.
   const ac = new AbortController();
-  res.on('close', () => { if (!res.writableEnded) ac.abort(); });
+  const chatJobId = 'chat_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  activeChatJobs.set(chatJobId, ac);
+    let clientDisconnected = requestDisconnected;
+  let detachedText = '';
+  res.on('close', () => { if (!res.writableEnded) clientDisconnected = true; });
 
   let upstream;
   try {
@@ -763,7 +962,7 @@ app.post('/api/chat', async (req, res) => {
       signal: ac.signal
     });
   } catch (err) {
-    if (ac.signal.aborted) return;
+    activeChatJobs.delete(chatJobId);
     return relay(res, 502, JSON.stringify({
       error: { message: 'Cannot reach ' + base + ' — ' + (err.cause && err.cause.message || err.message) }
     }));
@@ -772,12 +971,15 @@ app.post('/api/chat', async (req, res) => {
   if (!upstream.ok) {
     const upstreamText = await upstream.text();
     const imageError = imageCapabilityMessage(upstreamText);
+    activeChatJobs.delete(chatJobId);
     return relay(res, upstream.status, imageError ? JSON.stringify({ error: { message: imageError } }) : upstreamText);
   }
 
   if (payload.stream) {
     res.status(200);
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('X-Chat-Job-Id', chatJobId);
+    res.setHeader('X-Task-Workflow-Id', workflowId);
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('X-Accel-Buffering', 'no');
     const reader = upstream.body.getReader();
@@ -799,28 +1001,65 @@ app.post('/api/chat', async (req, res) => {
             let event;
             try { event = JSON.parse(data); } catch { continue; }
             if (event.type === 'response.output_text.delta' && event.delta) {
-              res.write('data: ' + JSON.stringify({ choices: [{ delta: { content: event.delta } }] }) + '\n\n');
+              detachedText += event.delta;
+              if (!clientDisconnected && !res.destroyed) res.write('data: ' + JSON.stringify({ choices: [{ delta: { content: event.delta } }] }) + '\n\n');
             } else if (event.type === 'error' || event.type === 'response.failed') {
+              workflowFailed = true;
               const message = event.message || (event.error && event.error.message) || 'Responses API request failed';
-              res.write('data: ' + JSON.stringify({ error: { message } }) + '\n\n');
-            }
+              if (!clientDisconnected && !res.destroyed) res.write('data: ' + JSON.stringify({ error: { message } }) + '\n\n');
+            } else if (/web_search_call/.test(String(event.type || ''))) addWorkflowStep('联网检索', '模型本轮调用了 web_search；检索内容由模型结果整合，不记录隐藏思维链。');
           }
         }
       } catch (err) {
         // client disconnected or upstream aborted mid-stream
       }
-      res.write('data: [DONE]\n\n');
+      const workflow = saveWorkflow(detachedText);
+      if (!clientDisconnected && !res.destroyed) res.write('data: ' + JSON.stringify({ taskWorkflow: { id: workflow.id } }) + '\n\n');
+      if (clientDisconnected && detachedText) {
+        const user = [...(payload.messages || [])].reverse().find(message => message.role === 'user');
+        const userText = typeof user?.content === 'string' ? user.content : '';
+        if (active_bot_id && userText) database.appendDetachedChat(active_bot_id, userText, detachedText);
+      }
+      if (!res.destroyed) res.write('data: [DONE]\n\n');
+      activeChatJobs.delete(chatJobId);
       return res.end();
     }
+    const decoder = new TextDecoder();
+    let buffer = '';
     try {
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
-        res.write(Buffer.from(value));
+        const chunk = Buffer.from(value);
+        if (!clientDisconnected && !res.destroyed) res.write(chunk);
+        buffer += decoder.decode(chunk, { stream: true });
+        let newline;
+        while ((newline = buffer.indexOf('\n')) >= 0) {
+          const line = buffer.slice(0, newline).replace(/\r$/, '');
+          buffer = buffer.slice(newline + 1);
+          if (!line.startsWith('data:')) continue;
+          const data = line.slice(5).trim();
+          if (!data || data === '[DONE]') continue;
+          try {
+            const event = JSON.parse(data);
+            const delta = event?.choices?.[0]?.delta?.content;
+            if (delta) detachedText += delta;
+            if (event?.error) workflowFailed = true;
+            if (event?.choices?.[0]?.delta?.tool_calls?.length) addWorkflowStep('工具调用', '模型请求了工具能力；具体参数及隐藏推理不记录。');
+          } catch (_) {}
+        }
       }
     } catch (err) {
       // client disconnected or upstream aborted mid-stream — nothing else to do
     }
+    const workflow = saveWorkflow(detachedText);
+    if (!clientDisconnected && !res.destroyed) res.write('data: ' + JSON.stringify({ taskWorkflow: { id: workflow.id } }) + '\n\n');
+    if (clientDisconnected && detachedText) {
+      const user = [...(payload.messages || [])].reverse().find(message => message.role === 'user');
+      const userText = typeof user?.content === 'string' ? user.content : '';
+      if (active_bot_id && userText) database.appendDetachedChat(active_bot_id, userText, detachedText);
+    }
+    activeChatJobs.delete(chatJobId);
     return res.end();
   }
 
@@ -839,8 +1078,10 @@ app.post('/api/task-route', async (req, res) => {
   const base = baseUrlFrom(req);
   const model = typeof req.body?.model === 'string' && req.body.model.trim() ? req.body.model.trim() : (ROUTER_MODEL || 'deepseek-v4-pro-ga-260813');
   const attachments = req.body?.attachments && typeof req.body.attachments === 'object' ? req.body.attachments : {};
-  const instruction = '你是 StellaSmartBot 的任务路由模型。根据用户问题和附件类型，选择需要组合的专用能力。只输出严格 JSON，不能输出 Markdown 或解释。JSON 格式：{"specialists":["chat","web_research","vision_analysis","document_processing","coding","image_generation"],"image":{"generate":false,"prompt":"","transparent_background":false},"summary":"不超过40字的可见执行摘要"}。规则：每次都包含 chat；需要时再组合其他能力。只有用户明确要求新生成、绘制、设计或渲染一张新图时才用 image_generation；仅分析、解释、识别用户已上传图片时用 vision_analysis，不能生成图。文件归纳/抽取用 document_processing；可编辑 Office 文件、代码或程序实现用 coding；时效或外部事实检索用 web_research。image.prompt 要忠实且完整地重述用户的成图要求，不编造人物身份、版权角色或敏感细节。不要输出思维过程。';
-  const routerInput = '用户问题：\n' + text + '\n\n附件：' + JSON.stringify({ images: !!attachments.images, documents: !!attachments.documents });
+  const activeBotId = String(req.body?.active_bot_id || '');
+  const skillPool = database.listSkills({ status: 'published' }).filter(skill => skill.scope === 'all' || skill.botIds.includes(activeBotId)).slice(0, 80);
+  const instruction = '你是 StellaSmartBot 的任务路由模型。一次性判断用户任务所需的专用能力，并从候选 Skills 中挑选 0 至 4 个真正适合执行本任务的能力。理解同义表达和目标，不要按关键词机械匹配；没有帮助就返回空数组。只输出严格 JSON，不能输出 Markdown 或解释。JSON 格式：{"specialists":["chat","web_research","vision_analysis","document_processing","coding","image_generation"],"skill_ids":["候选Skill ID"],"image":{"generate":false,"prompt":"","transparent_background":false},"summary":"不超过40字的可见执行摘要"}。specialists 每次都包含 chat；需要时再组合其他能力。只有用户明确要求新生成、绘制、设计或渲染一张新图时才用 image_generation；仅分析、解释、识别用户已上传图片时用 vision_analysis，不能生成图。文件归纳/抽取用 document_processing；可编辑 Office 文件、代码或程序实现用 coding；时效或外部事实检索用 web_research。image.prompt 忠实完整重述用户成图要求，不编造。skill_ids 只能选择下列候选，最多4项。不要输出思维过程。';
+  const routerInput = '用户问题：\n' + text + '\n\n附件：' + JSON.stringify({ images: !!attachments.images, documents: !!attachments.documents }) + '\n\n候选 Skills：' + JSON.stringify(skillPool.map(skill => ({ id: skill.id, name: skill.name, description: skill.description, tags: skill.tags })));
   const responses = API_MODE === 'responses';
   const body = responses
     ? { model, stream: false, input: [{ role: 'system', content: [{ type: 'input_text', text: instruction }] }, { role: 'user', content: [{ type: 'input_text', text: routerInput }] }] }
@@ -854,7 +1095,9 @@ app.post('/api/task-route', async (req, res) => {
     const raw = String(outputText(data, responses) || '').trim().replace(/^```json\s*/i, '').replace(/\s*```$/, '');
     let parsed;
     try { parsed = JSON.parse(raw); } catch { return res.status(502).json({ error: { message: '任务路由模型没有返回有效 JSON。' } }); }
-    res.json({ route: normalizeTaskRoute(parsed, text), modelUsed: model });
+    const route = normalizeTaskRoute(parsed, text);
+    route.skillIds = route.skillIds.filter(id => skillPool.some(skill => skill.id === id));
+    res.json({ route, modelUsed: model });
   } catch (error) {
     res.status(502).json({ error: { message: '任务路由模型不可用：' + (error.cause?.message || error.message) } });
   }

@@ -111,6 +111,10 @@ runtime.exec(`
     status TEXT NOT NULL, progress TEXT NOT NULL, data TEXT, error TEXT, workers TEXT NOT NULL DEFAULT '[]', discussion TEXT NOT NULL DEFAULT '[]', checkpoint TEXT NOT NULL DEFAULT '{}', source_data TEXT,
     created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS annual_report_triggers (
+    report_year INTEGER PRIMARY KEY, due_at INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+    report_id TEXT, error TEXT, updated_at INTEGER NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS ontology_sync_runs (
     id TEXT PRIMARY KEY, status TEXT NOT NULL, phase TEXT NOT NULL,
     progress INTEGER NOT NULL DEFAULT 0, detail TEXT NOT NULL DEFAULT '',
@@ -126,7 +130,30 @@ runtime.exec(`
   );
   CREATE INDEX IF NOT EXISTS ontology_memories_scope_idx ON ontology_memories(scope,bot_id,updated_at DESC);
   CREATE INDEX IF NOT EXISTS ontology_memories_run_idx ON ontology_memories(sync_run_id,updated_at DESC);
+  CREATE TABLE IF NOT EXISTS skills (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL, instructions TEXT NOT NULL,
+    checklist TEXT NOT NULL DEFAULT '[]', tags TEXT NOT NULL DEFAULT '[]', scope TEXT NOT NULL DEFAULT 'all',
+    bot_ids TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'draft', source_type TEXT NOT NULL DEFAULT 'manual',
+    source_ref TEXT NOT NULL DEFAULT '', source_summary TEXT NOT NULL DEFAULT '', version INTEGER NOT NULL DEFAULT 1,
+    usage_count INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted_at INTEGER,
+    is_system INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE INDEX IF NOT EXISTS skills_status_idx ON skills(status,deleted_at,updated_at DESC);
+  CREATE TABLE IF NOT EXISTS skill_versions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, skill_id TEXT NOT NULL, version INTEGER NOT NULL,
+    snapshot_json TEXT NOT NULL, change_type TEXT NOT NULL, changed_at INTEGER NOT NULL,
+    UNIQUE(skill_id,version)
+  );
+  CREATE INDEX IF NOT EXISTS skill_versions_skill_idx ON skill_versions(skill_id,version DESC);
+  CREATE TABLE IF NOT EXISTS task_workflows (
+    id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, bot_name TEXT NOT NULL, task TEXT NOT NULL,
+    status TEXT NOT NULL, steps TEXT NOT NULL DEFAULT '[]', matched_skill_ids TEXT NOT NULL DEFAULT '[]',
+    result_summary TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', started_at INTEGER NOT NULL, finished_at INTEGER
+  );
+  CREATE INDEX IF NOT EXISTS task_workflows_bot_idx ON task_workflows(bot_id,finished_at DESC);
 `);
+const skillColumns = new Set(runtime.prepare('PRAGMA table_info(skills)').all().map(column => column.name));
+if (!skillColumns.has('is_system')) runtime.exec('ALTER TABLE skills ADD COLUMN is_system INTEGER NOT NULL DEFAULT 0');
 const annualReportColumns = new Set(runtime.prepare('PRAGMA table_info(annual_reports)').all().map(column => column.name));
 if (!annualReportColumns.has('workers')) runtime.exec("ALTER TABLE annual_reports ADD COLUMN workers TEXT NOT NULL DEFAULT '[]'");
 if (!annualReportColumns.has('discussion')) runtime.exec("ALTER TABLE annual_reports ADD COLUMN discussion TEXT NOT NULL DEFAULT '[]'");
@@ -153,7 +180,11 @@ recordSchemaVersion(runtime, 6, 'annual-team-reports');
 recordSchemaVersion(runtime, 7, 'annual-report-live-discussion');
 recordSchemaVersion(runtime, 8, 'conversation-context-summaries');
 recordSchemaVersion(runtime, 9, 'knowledge-space-ontology-sync');
+recordSchemaVersion(runtime, 10, 'reviewable-versioned-skills');
+recordSchemaVersion(runtime, 11, 'task-workflow-recordings-and-system-skills');
+recordSchemaVersion(runtime, 12, 'persistent-year-end-annual-report-trigger');
 runtime.prepare("UPDATE annual_reports SET status='paused',progress='服务重启后已暂停，可继续共创。',error=NULL,workers='[]',updated_at=? WHERE status='generating'").run(Date.now());
+runtime.prepare("UPDATE annual_report_triggers SET status='pending',updated_at=? WHERE status='running'").run(Date.now());
 recordSchemaVersion(runtime, 3, 'bot-presence-and-rapport-state');
 recordSchemaVersion(runtime, 4, 'bot-to-bot-work-items');
 if (recordSchemaVersion(runtime, 5, 'bot-heart-count-starts-at-zero')) {
@@ -520,6 +551,29 @@ const appendScheduledMessagesTxn = runtime.transaction((botId, task, result, now
   insert.run(botId, position + 1, JSON.stringify({ role: 'assistant', content: result, time: now + 1, routineRunId: runId }));
 });
 
+// A browser tab may disappear while a model request is still running. Keep the
+// completed turn in the runtime database so the next page can recover it.
+const appendDetachedChatTxn = runtime.transaction((botId, userContent, assistantContent, now) => {
+  if (!master.prepare('SELECT 1 FROM bots WHERE id=? AND archived_at IS NULL').get(botId)) return false;
+  const rows = runtime.prepare('SELECT position,data FROM messages WHERE bot_id=? ORDER BY position DESC LIMIT 2').all(botId);
+  const parsed = rows.map(row => ({ position: row.position, data: JSON.parse(row.data) })).reverse();
+  const same = (message, role, content) => message && message.role === role && String(message.content || '') === String(content || '');
+  let next = runtime.prepare('SELECT COALESCE(MAX(position),-1)+1 AS n FROM messages WHERE bot_id=?').get(botId).n;
+  const insert = runtime.prepare('INSERT INTO messages(bot_id,position,data) VALUES(?,?,?)');
+  const placeholder = parsed[parsed.length - 1]?.data;
+  if (assistantContent && placeholder?.role === 'assistant' && !String(placeholder.content || '').trim()) {
+    runtime.prepare('UPDATE messages SET data=? WHERE bot_id=? AND position=?').run(JSON.stringify({ role: 'assistant', content: assistantContent, time: now + 1, detached: true }), botId, parsed[parsed.length - 1].position);
+    return true;
+  }
+  if (!same(parsed[parsed.length - 2]?.data, 'user', userContent) && !same(parsed[parsed.length - 1]?.data, 'user', userContent)) {
+    insert.run(botId, next++, JSON.stringify({ role: 'user', content: userContent, time: now }));
+  }
+  if (assistantContent && !same(parsed[parsed.length - 1]?.data, 'assistant', assistantContent)) {
+    insert.run(botId, next, JSON.stringify({ role: 'assistant', content: assistantContent, time: now + 1, detached: true }));
+  }
+  return true;
+});
+
 function tokenize(text) {
   const normalized = String(text || '').toLowerCase();
   const tokens = normalized.match(/[a-z0-9_]{2,}/g) || [];
@@ -811,6 +865,109 @@ function listOntologyMemories({ scope = null, botId = null } = {}) {
     .map(row => ({ ...row, relations: parseJson(row.relations, []) }));
 }
 
+const skillSelect = `SELECT id,name,description,instructions,checklist,tags,scope,bot_ids AS botIds,status,source_type AS sourceType,
+  source_ref AS sourceRef,source_summary AS sourceSummary,version,usage_count AS usageCount,created_at AS createdAt,updated_at AS updatedAt,is_system AS isSystem
+  FROM skills WHERE deleted_at IS NULL`;
+function skillObject(row) {
+  if (!row) return null;
+  return { ...row, checklist: parseJson(row.checklist, []), tags: parseJson(row.tags, []), botIds: parseJson(row.botIds, []) };
+}
+function validateSkill(input) {
+  if (!input || typeof input !== 'object') throw new Error('Skill 内容无效。');
+  const name = String(input.name || '').trim().slice(0, 100);
+  const description = String(input.description || '').trim().slice(0, 1000);
+  const instructions = String(input.instructions || '').trim().slice(0, 30000);
+  if (!name || !description || !instructions) throw new Error('Skill 名称、用途和执行方法不能为空。');
+  const scope = ['all', 'team', 'bot'].includes(input.scope) ? input.scope : 'all';
+  const botIds = Array.isArray(input.botIds) ? [...new Set(input.botIds.filter(id => typeof id === 'string' && id.length <= 100))].slice(0, 100) : [];
+  if (scope !== 'all' && !botIds.length) throw new Error('指定 Bot 或小队范围时，至少选择一个 Bot。');
+  const validBots = new Set(master.prepare('SELECT id FROM bots WHERE archived_at IS NULL').all().map(row => row.id));
+  if (botIds.some(id => !validBots.has(id))) throw new Error('Skill 作用范围中包含不存在的 Bot。');
+  const list = value => Array.isArray(value) ? value.filter(item => typeof item === 'string').map(item => item.trim().slice(0, 300)).filter(Boolean).slice(0, 30) : [];
+  return { name, description, instructions, checklist: list(input.checklist), tags: list(input.tags).slice(0, 20), scope, botIds,
+    sourceType: ['chat', 'file', 'url', 'manual'].includes(input.sourceType) ? input.sourceType : 'manual',
+    sourceRef: String(input.sourceRef || '').trim().slice(0, 500), sourceSummary: String(input.sourceSummary || '').trim().slice(0, 3000) };
+}
+function skillSnapshot(skill) { return JSON.stringify({ name: skill.name, description: skill.description, instructions: skill.instructions, checklist: skill.checklist, tags: skill.tags, scope: skill.scope, botIds: skill.botIds, status: skill.status, sourceType: skill.sourceType, sourceRef: skill.sourceRef, sourceSummary: skill.sourceSummary }); }
+function createSkill(input, { changeType = 'created' } = {}) {
+  const skill = validateSkill(input), now = Date.now(), id = typeof input.id === 'string' && /^skill_[a-zA-Z0-9_-]{1,100}$/.test(input.id) ? input.id : 'skill_' + require('crypto').randomUUID();
+  const status = input.status === 'published' ? 'published' : 'draft';
+  const isSystem = !!input.isSystem;
+  const record = { ...skill, id, status, isSystem, version: 1, usageCount: 0, createdAt: now, updatedAt: now };
+  const txn = runtime.transaction(() => {
+    runtime.prepare(`INSERT INTO skills(id,name,description,instructions,checklist,tags,scope,bot_ids,status,source_type,source_ref,source_summary,version,usage_count,created_at,updated_at,is_system)
+      VALUES(@id,@name,@description,@instructions,@checklist,@tags,@scope,@botIds,@status,@sourceType,@sourceRef,@sourceSummary,1,0,@createdAt,@updatedAt,@isSystem)`)
+      .run({ ...record, isSystem: isSystem ? 1 : 0, checklist: JSON.stringify(record.checklist), tags: JSON.stringify(record.tags), botIds: JSON.stringify(record.botIds) });
+    runtime.prepare('INSERT INTO skill_versions(skill_id,version,snapshot_json,change_type,changed_at) VALUES(?,?,?,?,?)').run(id, 1, skillSnapshot(record), changeType, now);
+  });
+  txn();
+  return record;
+}
+function updateSkill(id, input, changeType = 'updated') {
+  const previous = skillObject(runtime.prepare(skillSelect + ' AND id=?').get(id));
+  if (!previous) return null;
+  if (input.isSystem !== undefined && !!input.isSystem !== !!previous.isSystem) throw new Error('系统 Skill 类型不可更改。');
+  const next = validateSkill({ ...previous, ...input, id });
+  const status = input.status === 'published' ? 'published' : input.status === 'draft' ? 'draft' : input.status === 'disabled' ? 'disabled' : previous.status;
+  const now = Date.now(), version = previous.version + 1, record = { ...previous, ...next, status, isSystem: !!previous.isSystem, version, updatedAt: now };
+  const txn = runtime.transaction(() => {
+    runtime.prepare(`UPDATE skills SET name=?,description=?,instructions=?,checklist=?,tags=?,scope=?,bot_ids=?,status=?,source_type=?,source_ref=?,source_summary=?,version=?,updated_at=? WHERE id=? AND deleted_at IS NULL`)
+      .run(record.name, record.description, record.instructions, JSON.stringify(record.checklist), JSON.stringify(record.tags), record.scope, JSON.stringify(record.botIds), record.status, record.sourceType, record.sourceRef, record.sourceSummary, version, now, id);
+    runtime.prepare('INSERT INTO skill_versions(skill_id,version,snapshot_json,change_type,changed_at) VALUES(?,?,?,?,?)').run(id, version, skillSnapshot(record), changeType, now);
+  });
+  txn();
+  return record;
+}
+function listSkills({ status = null } = {}) {
+  const rows = runtime.prepare(skillSelect + (status && ['draft', 'published', 'disabled'].includes(status) ? ' AND status=?' : '') + ' ORDER BY updated_at DESC').all(...(status && ['draft', 'published', 'disabled'].includes(status) ? [status] : []));
+  return rows.map(skillObject);
+}
+function matchSkills(query, botId, limit = 4) {
+  const tokens = new Set(tokenize(query));
+  if (!tokens.size) return [];
+  const candidates = listSkills({ status: 'published' }).filter(skill => skill.scope === 'all' || skill.botIds.includes(botId));
+  return candidates.map(skill => {
+    const searchable = tokenize([skill.name, skill.description, skill.instructions, ...skill.tags].join(' '));
+    let score = 0; tokens.forEach(token => { if (searchable.includes(token)) score += token.length > 2 ? 2 : 1; });
+    return { skill, score };
+  }).filter(item => item.score >= 2).sort((a, b) => b.score - a.score || b.skill.updatedAt - a.skill.updatedAt).slice(0, limit).map(item => item.skill);
+}
+function incrementSkillUsage(ids) {
+  const update = runtime.prepare("UPDATE skills SET usage_count=usage_count+1 WHERE id=? AND status='published' AND deleted_at IS NULL");
+  ids.forEach(id => update.run(id));
+}
+function rollbackSkill(id, version) {
+  const row = runtime.prepare('SELECT snapshot_json FROM skill_versions WHERE skill_id=? AND version=?').get(id, version);
+  if (!row) return null;
+  const snapshot = parseJson(row.snapshot_json, null);
+  return snapshot ? updateSkill(id, snapshot, 'rollback-from-v' + version) : null;
+}
+
+function recordTaskWorkflow({ id, botId, botName, task, status, steps, matchedSkillIds, resultSummary, model, startedAt, finishedAt }) {
+  const record = { id: String(id), botId: String(botId || ''), botName: String(botName || '').slice(0, 100), task: String(task || '').slice(0, 12000), status: status === 'completed' ? 'completed' : 'failed', steps: JSON.stringify(Array.isArray(steps) ? steps.slice(0, 30) : []), matchedSkillIds: JSON.stringify(Array.isArray(matchedSkillIds) ? matchedSkillIds.slice(0, 20) : []), resultSummary: String(resultSummary || '').slice(0, 4000), model: String(model || '').slice(0, 200), startedAt: Number(startedAt) || Date.now(), finishedAt: Number(finishedAt) || Date.now() };
+  runtime.prepare(`INSERT INTO task_workflows(id,bot_id,bot_name,task,status,steps,matched_skill_ids,result_summary,model,started_at,finished_at)
+    VALUES(@id,@botId,@botName,@task,@status,@steps,@matchedSkillIds,@resultSummary,@model,@startedAt,@finishedAt)
+    ON CONFLICT(id) DO UPDATE SET status=excluded.status,steps=excluded.steps,matched_skill_ids=excluded.matched_skill_ids,result_summary=excluded.result_summary,model=excluded.model,finished_at=excluded.finished_at`).run(record);
+  return getTaskWorkflow(record.id);
+}
+function getTaskWorkflow(id) {
+  const row = runtime.prepare('SELECT id,bot_id AS botId,bot_name AS botName,task,status,steps,matched_skill_ids AS matchedSkillIds,result_summary AS resultSummary,model,started_at AS startedAt,finished_at AS finishedAt FROM task_workflows WHERE id=?').get(id);
+  return row ? { ...row, steps: parseJson(row.steps, []), matchedSkillIds: parseJson(row.matchedSkillIds, []) } : null;
+}
+function getLatestTaskWorkflow(botId) {
+  const row = runtime.prepare('SELECT id FROM task_workflows WHERE bot_id=? AND status=? ORDER BY finished_at DESC LIMIT 1').get(String(botId || ''), 'completed');
+  return row ? getTaskWorkflow(row.id) : null;
+}
+
+const systemSkills = [
+  { id: 'skill_system_research', name: '证据优先的研究与核验', description: '适用于需要搜索、比较或归纳事实的问题；要求区分证据、推断与未知项。', instructions: '先明确问题与时间范围；优先寻找一手或权威来源；交叉核验关键事实并标注来源和日期；区分已证实事实、合理推断、冲突信息和未知项；形成直接结论与可追溯依据。不得编造引用、链接或数据。', checklist: ['关键结论有可追溯依据', '事实与推断明确区分', '冲突或不确定性已说明'], tags: ['研究', '搜索', '核验'], sourceSummary: 'StellaSmartBot 系统默认研究规范；可编辑，不可删除。' },
+  { id: 'skill_system_files', name: '长文档分段阅读与综合', description: '适用于 PDF、Word、演示文稿、表格等长材料的分批阅读和跨段综合。', instructions: '先识别材料类型、结构和用户问题；按章节、页或表格范围分批读取，保留页码/章节等定位信息；分别提取与任务相关的事实、数据和图表线索；跨段核对后再归纳，避免只依据局部段落；回答中尽可能提供原文位置，并说明材料缺失或无法验证的部分。', checklist: ['覆盖相关章节/工作表而非只读开头', '关键判断可定位到页码、章节或表格', '没有把材料未提供的内容当成事实'], tags: ['文档', 'PDF', '分析'], sourceSummary: 'StellaSmartBot 系统默认文档处理规范；可编辑，不可删除。' },
+  { id: 'skill_system_deliverables', name: '结构化交付物质量检查', description: '适用于报告、方案、表格、演示文稿和其他正式交付物。', instructions: '先确认受众、用途、约束和交付格式；设计清晰的信息层级与可执行结构；每个结论匹配证据或标注假设；检查完整性、一致性、可读性与格式要求；交付前自检并说明关键假设、边界和可改进项。', checklist: ['结构服务于受众和决策目的', '结论、证据、假设彼此一致', '已按指定格式检查完整性'], tags: ['报告', 'Office', '交付'], sourceSummary: 'StellaSmartBot 系统默认交付质量规范；可编辑，不可删除。' }
+];
+for (const skill of systemSkills) {
+  if (!runtime.prepare('SELECT 1 FROM skills WHERE id=?').get(skill.id)) createSkill({ ...skill, scope: 'all', botIds: [], sourceType: 'manual', status: 'published', isSystem: true }, { changeType: 'system-default' });
+}
+
 module.exports = {
   createAnnualReport: (id, year, directorId, source = {}) => runtime.prepare("INSERT INTO annual_reports(id,year,director_id,status,progress,created_at,updated_at,source_data) VALUES(?,?,?,'generating','正在召集机器人小队',?,?,?)").run(id, year, directorId, Date.now(), Date.now(), JSON.stringify(source)),
   updateAnnualReport: (id, status, progress, data = null, error = null, activity = {}) => runtime.prepare('UPDATE annual_reports SET status=?,progress=?,data=?,error=?,workers=?,discussion=?,checkpoint=?,updated_at=? WHERE id=?').run(status, progress, data ? JSON.stringify(data) : null, error, JSON.stringify(activity.workers || []), JSON.stringify(activity.discussion || []), JSON.stringify(activity.checkpoint || {}), Date.now(), id),
@@ -822,6 +979,14 @@ module.exports = {
     return result;
   },
   listAnnualReports: () => runtime.prepare("SELECT id,year,director_id,status,progress,error,created_at,workers,discussion FROM annual_reports ORDER BY created_at DESC LIMIT 100").all().map(row => ({ ...row, workers: JSON.parse(row.workers || '[]'), discussion: JSON.parse(row.discussion || '[]') })),
+  ensureAnnualReportTrigger: (year, dueAt) => {
+    runtime.prepare("INSERT OR IGNORE INTO annual_report_triggers(report_year,due_at,status,updated_at) VALUES(?,?,'pending',?)").run(year, dueAt, Date.now());
+    return runtime.prepare('SELECT report_year AS year,due_at AS dueAt,status,report_id AS reportId,error,updated_at AS updatedAt FROM annual_report_triggers WHERE report_year=?').get(year);
+  },
+  claimAnnualReportTrigger: year => runtime.prepare("UPDATE annual_report_triggers SET status='running',error=NULL,updated_at=? WHERE report_year=? AND status='pending'").run(Date.now(), year).changes > 0,
+  finishAnnualReportTrigger: (year, status, reportId, error) => runtime.prepare('UPDATE annual_report_triggers SET status=?,report_id=COALESCE(?,report_id),error=?,updated_at=? WHERE report_year=?').run(status, reportId || null, error || null, Date.now(), year).changes > 0,
+  annualReportTrigger: year => runtime.prepare('SELECT report_year AS year,due_at AS dueAt,status,report_id AS reportId,error,updated_at AS updatedAt FROM annual_report_triggers WHERE report_year=?').get(year) || null,
+  listAnnualReportTriggers: () => runtime.prepare('SELECT report_year AS year,due_at AS dueAt,status,report_id AS reportId,error,updated_at AS updatedAt FROM annual_report_triggers ORDER BY report_year DESC').all(),
   createOntologyRun,
   getOntologyRun,
   listOntologyRuns,
@@ -830,6 +995,18 @@ module.exports = {
   appendOntologyEvent,
   replaceOntologyMemories: normalizeOntologyNodes,
   listOntologyMemories,
+  createSkill,
+  updateSkill,
+  listSkills,
+  getSkill: id => skillObject(runtime.prepare(skillSelect + ' AND id=?').get(id)),
+  deleteSkill: id => runtime.prepare('UPDATE skills SET deleted_at=?,updated_at=? WHERE id=? AND deleted_at IS NULL AND is_system=0').run(Date.now(), Date.now(), id).changes > 0,
+  skillVersions: id => runtime.prepare('SELECT version,snapshot_json AS snapshotJson,change_type AS changeType,changed_at AS changedAt FROM skill_versions WHERE skill_id=? ORDER BY version DESC').all(id).map(row => ({ ...row, snapshot: parseJson(row.snapshotJson, {}) })),
+  rollbackSkill,
+  recordTaskWorkflow,
+  getTaskWorkflow,
+  getLatestTaskWorkflow,
+  matchSkills,
+  incrementSkillUsage,
   readState,
   replaceState,
   getConversationSummary: botId => {
@@ -893,6 +1070,7 @@ module.exports = {
   claimRoutineRun: (routine, now, nextAt) => claimRoutineRunTxn(routine, now, nextAt),
   finishRoutineRun: (id, status, result, error) => finishRoutineRunTxn(id, status, result, error),
   appendScheduledMessages: (botId, task, result, now, runId) => appendScheduledMessagesTxn(botId, task, result, now, runId),
+  appendDetachedChat: (botId, userContent, assistantContent) => appendDetachedChatTxn(botId, userContent, assistantContent, Date.now()),
   recentRoutineRuns: id => routineRunsStmt.all(id),
   listRoutines: () => listRoutinesStmt.all().map(routine => ({ ...routine, enabled: !!routine.enabled })),
   tasksForBot: id => taskListStmt.all(id).map(task => ({ ...task, enabled: !!task.enabled })),

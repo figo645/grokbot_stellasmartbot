@@ -148,6 +148,10 @@
       var response = await fetch('/api/annual-reports');
       if (!response.ok) throw new Error('无法读取报告列表');
       var result = await response.json(); root.replaceChildren(node('h1', '', '我们一起走过的年份'));
+      if (result.nextTrigger && result.nextTrigger.status !== 'completed') {
+        var due = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(result.nextTrigger.dueAt));
+        root.append(node('p', 'annual-trigger-note', '跨年自动生成：计划于 ' + due + ' 生成 ' + result.nextTrigger.year + ' 年度报告。需要服务端持续运行，并已配置模型 API Key 与总监机器人。'));
+      }
       result.reports.forEach(function (report) { var link = node('a', 'report-link', report.year + ' 年度总结 · ' + ({ generating: report.progress, completed: '打开惊喜', failed: '生成未完成' })[report.status]); link.href = '/annual-report.html?id=' + encodeURIComponent(report.id); root.append(link); });
       if (!result.reports.length) root.append(node('p', '', '向总监说“给我一份年度总结”，让小队准备第一份报告。'));
     } catch (error) { root.replaceChildren(node('p', '', error.message)); }

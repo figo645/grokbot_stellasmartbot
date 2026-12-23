@@ -217,12 +217,33 @@
   function codeBlockHtml(idx) {
     var b = codeStore[idx];
     if (!b) return '';
+    if (String(b.lang).toLowerCase() === 'mermaid') return mermaidFlowchartHtml(b.code, idx);
     return '<div class="codeblock" data-code="' + idx + '">' +
       '<div class="cb-head"><span>' + escapeHtml(b.lang) + '</span>' +
       '<button class="cb-copy" type="button" data-code="' + idx + '">' +
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>' +
       'Copy</button></div>' +
       '<pre><code>' + escapeHtml(b.code) + '</code></pre></div>';
+  }
+
+  function mermaidFlowchartHtml(source, idx) {
+    var lines = String(source || '').split('\n').map(function (line) { return line.trim(); }).filter(Boolean);
+    var labels = {}, order = [], edges = [];
+    function addNode(id, label) { if (!labels[id]) { order.push(id); labels[id] = label || id; } else if (label) labels[id] = label; }
+    lines.forEach(function (line) {
+      if (/^(flowchart|graph)\s+/i.test(line) || line.startsWith('%%')) return;
+      var match = line.match(/^([\w-]+)\s*(?:\[\s*["']?(.+?)["']?\s*\])?\s*--+>\s*(?:\|[^|]*\|\s*)?([\w-]+)\s*(?:\[\s*["']?(.+?)["']?\s*\])?/);
+      if (!match) return;
+      addNode(match[1], match[2]); addNode(match[3], match[4]); edges.push([match[1], match[3]]);
+    });
+    if (!order.length) return '<div class="mermaid-source-fallback"><p>Mermaid 源码</p><pre><code>' + escapeHtml(source) + '</code></pre></div>';
+    order = order.slice(0, 24);
+    var positions = {}, width = 720, row = 78, height = Math.max(150, 28 + order.length * row), svg = '<svg viewBox="0 0 ' + width + ' ' + height + '" role="img" aria-label="Mermaid 工作流图"><defs><marker id="md-mermaid-arrow-' + idx + '" markerWidth="7" markerHeight="7" refX="4" refY="3.5" orient="auto"><path d="M0,0 L7,3.5 L0,7 z"/></marker></defs>';
+    order.forEach(function (id, index) { positions[id] = 16 + index * row; });
+    edges.forEach(function (edge) { if (positions[edge[0]] === undefined || positions[edge[1]] === undefined) return; svg += '<path class="mermaid-edge" d="M360 ' + (positions[edge[0]] + 60) + ' L360 ' + (positions[edge[1]] - 6) + '" marker-end="url(#md-mermaid-arrow-' + idx + ')"/>'; });
+    order.forEach(function (id) { var y = positions[id], text = String(labels[id] || id).replace(/\s+/g, ' '); if (text.length > 70) text = text.slice(0, 69) + '…'; svg += '<rect class="mermaid-node" x="80" y="' + y + '" width="560" height="58" rx="12"/><text class="mermaid-label" x="360" y="' + (y + 35) + '" text-anchor="middle">' + escapeHtml(text) + '</text>'; });
+    svg += '</svg><details class="mermaid-source"><summary>查看 Mermaid 源码</summary><pre><code>' + escapeHtml(source) + '</code></pre><button type="button" class="cb-copy" data-code="' + idx + '">复制源码</button></details>';
+    return '<div class="mermaid-diagram">' + svg + '</div>';
   }
 
   window.MD = {

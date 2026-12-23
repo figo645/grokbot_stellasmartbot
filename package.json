@@ -8,7 +8,7 @@
     "dev": "node server.js",
     "desktop": "electron .",
     "package:mac": "electron-builder --mac dmg",
-    "test": "node test/database.js && node test/context-manager.js && node test/scheduler.js && node test/task-intent.js && node test/collaboration.js && node test/document-processing.js && node test/workspace-policy.js && node test/command-policy.js && node test/voice-service.js && node test/annual-report.js && node test/annual-report-api.js && node test/annual-report-launch.js && node test/markdown.js"
+    "test": "node test/database.js && node test/context-manager.js && node test/scheduler.js && node test/task-intent.js && node test/collaboration.js && node test/document-processing.js && node test/workspace-policy.js && node test/command-policy.js && node test/voice-service.js && node test/annual-report.js && node test/annual-report-scheduler.js && node test/annual-report-api.js && node test/annual-report-launch.js && node test/markdown.js"
   },
   "engines": {
     "node": ">=18"

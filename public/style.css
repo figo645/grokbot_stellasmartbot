@@ -918,3 +918,29 @@ html[data-theme="light"] .sp-thumb { background: linear-gradient(160deg, #e7e7ee
 .thinking-orbit i:nth-child(3) { animation-delay: .3s; }
 @keyframes thinking-wave { 0%,100% { transform: scaleY(.4); opacity: .4; } 50% { transform: scaleY(1); opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .thinking-orbit i { animation: none; } }
+
+.task-workflow-dialog { width: min(760px, calc(100vw - 28px)); max-height: min(84vh, 900px); padding: 22px; border: 1px solid var(--border); border-radius: 18px; color: var(--text); background: var(--bg2); box-shadow: 0 24px 80px rgba(20,30,50,.2); }
+.task-workflow-dialog::backdrop { background: rgba(18,25,38,.34); }
+.task-workflow-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.task-workflow-head h2 { margin: 5px 0 0; font-size: 20px; }
+.task-workflow-task { margin: 16px 0; padding: 12px 14px; background: var(--surface); border-radius: 10px; line-height: 1.55; }
+.task-workflow-diagram { max-height: 52vh; overflow: auto; border: 1px solid var(--border); border-radius: 14px; background: var(--bg); }
+.task-workflow-diagram svg { display: block; width: 100%; min-width: 460px; height: auto; }
+.workflow-node { fill: var(--bg2); stroke: #b8c4d4; stroke-width: 1.4; }
+.workflow-node-title { fill: var(--text); font: 600 14px system-ui, sans-serif; }
+.workflow-node-detail { fill: var(--text-2); font: 12px system-ui, sans-serif; }
+.workflow-arrow { fill: none; stroke: #8a9ab0; stroke-width: 1.5; }
+.workflow-arrowhead path { fill: #8a9ab0; }
+.task-workflow-source { margin-top: 12px; }
+.task-workflow-source summary { cursor: pointer; color: var(--text-2); font-size: 12px; }
+.task-workflow-steps { max-height: 200px; overflow: auto; white-space: pre-wrap; padding: 12px; border-radius: 10px; background: var(--surface); font-size: 12px; }
+.task-workflow-meta,.task-workflow-note { margin-top: 12px; color: var(--text-2); font-size: 12px; line-height: 1.55; }
+.task-workflow-note { opacity: .75; }
+.mermaid-diagram { margin: 12px 0; overflow: auto; border: 1px solid var(--border); border-radius: 13px; background: var(--bg); }
+.mermaid-diagram > svg { display: block; width: 100%; min-width: 460px; height: auto; }
+.mermaid-node { fill: var(--bg2); stroke: #b8c4d4; stroke-width: 1.4; }
+.mermaid-label { fill: var(--text); font: 600 14px system-ui, sans-serif; }
+.mermaid-edge { fill: none; stroke: #8a9ab0; stroke-width: 1.5; }
+.mermaid-source { padding: 8px 12px; border-top: 1px solid var(--border); font-size: 12px; }
+.mermaid-source summary { cursor: pointer; color: var(--text-2); }
+.mermaid-source pre { white-space: pre-wrap; }

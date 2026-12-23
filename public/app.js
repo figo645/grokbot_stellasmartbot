@@ -232,6 +232,7 @@
   }
   var activeId = load('gb:active', bots.length ? bots[0].id : null);
   var controller = null;
+  var currentChatJobId = null;
   var streaming = false;
   var attachments = [];
   var attachmentDestination = null;
@@ -421,18 +422,53 @@
     $('#image-preview-modal').classList.add('hidden');
     $('#image-preview-image').removeAttribute('src');
   }
+  function openTaskWorkflow(workflow) {
+    var steps = Array.isArray(workflow.steps) ? workflow.steps : [];
+    var lines = ['flowchart TD', '  U["用户任务"]'];
+    steps.forEach(function (step, index) { lines.push('  S' + index + '["' + String(step.title || '执行步骤').replace(/["]+/g, "'") + '"]'); lines.push('  ' + (index ? 'S' + (index - 1) : 'U') + ' --> S' + index); });
+    if (steps.length) lines.push('  S' + (steps.length - 1) + ' --> R["结果交付"]'); else lines.push('  U --> R["结果交付"]');
+    $('#task-workflow-title').textContent = workflow.status === 'completed' ? '本次任务工作流' : '任务工作流';
+    $('#task-workflow-task').textContent = workflow.task || '任务内容不可用';
+    $('#task-workflow-steps').textContent = lines.join('\n');
+    var height = Math.max(176, (steps.length + 2) * 84), width = 720, svg = '<svg viewBox="0 0 ' + width + ' ' + height + '" role="img" aria-label="本次任务执行步骤流程图">';
+    var nodes = [{ title:'用户任务', detail:workflow.task || '' }].concat(steps.map(function (step) { return { title:step.title, detail:step.detail }; })).concat([{ title:'结果交付', detail:workflow.resultSummary || '模型输出返回对话' }]);
+    nodes.forEach(function (node, index) {
+      var y = 16 + index * 84, x = 70, boxW = 580, boxH = 62;
+      if (index) svg += '<path class="workflow-arrow" d="M360 ' + (y - 20) + ' L360 ' + (y - 4) + '" marker-end="url(#workflow-arrowhead)" />';
+      svg += '<rect class="workflow-node" x="' + x + '" y="' + y + '" width="' + boxW + '" height="' + boxH + '" rx="13" />';
+      svg += '<text class="workflow-node-title" x="360" y="' + (y + 25) + '" text-anchor="middle">' + esc(node.title || '') + '</text>';
+      var detail = String(node.detail || '').replace(/\s+/g, ' ').trim(); if (detail.length > 80) detail = detail.slice(0, 79) + '…';
+      svg += '<text class="workflow-node-detail" x="360" y="' + (y + 47) + '" text-anchor="middle">' + esc(detail) + '</text>';
+    });
+    svg = svg.replace('aria-label="本次任务执行步骤流程图">', 'aria-label="本次任务执行步骤流程图"><defs><marker id="workflow-arrowhead" markerWidth="7" markerHeight="7" refX="4" refY="3.5" orient="auto"><path d="M0,0 L7,3.5 L0,7 z" /></marker></defs>');
+    svg += '</svg>'; $('#task-workflow-diagram').innerHTML = svg;
+    $('#task-workflow-meta').textContent = 'Bot：' + (workflow.botName || '未知') + ' · 模型：' + (workflow.model || '当前配置') + ' · 已匹配 Skill：' + (workflow.matchedSkillIds.length ? workflow.matchedSkillIds.join('、') : '无') + ' · ' + (workflow.finishedAt ? timeShort(workflow.finishedAt) : '');
+    $('#task-workflow-dialog').showModal();
+  }
 
   function copyText(text) {
     if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).catch(function () { fallbackCopy(text); });
-    } else fallbackCopy(text);
+      try { return Promise.resolve(navigator.clipboard.writeText(text)).catch(function () { return fallbackCopy(text); }); }
+      catch (error) { return Promise.resolve().then(function () { return fallbackCopy(text); }); }
+    }
+    return Promise.resolve().then(function () { return fallbackCopy(text); });
   }
   function fallbackCopy(text) {
     var ta = document.createElement('textarea');
     ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
-    document.body.appendChild(ta); ta.select();
-    try { document.execCommand('copy'); } catch (e) {}
-    document.body.removeChild(ta);
+    var previousFocus = document.activeElement;
+    document.body.appendChild(ta); ta.focus(); ta.select();
+    try {
+      if (!document.execCommand('copy')) throw new Error('Clipboard unavailable');
+    } finally {
+      document.body.removeChild(ta);
+      if (previousFocus && previousFocus.focus) previousFocus.focus({ preventScroll: true });
+    }
+  }
+  function copyWithFeedback(text, btn) {
+    return copyText(text).then(function () { flashCopied(btn); }).catch(function () {
+      toast(UI_ZH ? '复制失败，请选中文字后手动复制。' : 'Could not copy. Please select the text and copy manually.');
+    });
   }
   function flashCopied(btn) {
     var old = btn.innerHTML;
@@ -1025,8 +1061,9 @@
         html += '<div class="msg bot-msg" data-idx="' + i + '">' + blobHtml(m.color || bot.color, '', m.avatarShape || bot.avatarShape) +
           '<div class="bot-message-stack"><div class="bot-card">' + byLine + body + '</div>' +
           '<time class="message-time" datetime="' + new Date(m.time || Date.now()).toISOString() + '">' + esc(messageTimeLabel(m.time || Date.now())) + '</time></div></div>' +
-          '<div class="msg-actions">' +
+          '<div class="msg-actions" data-idx="' + i + '">' +
             '<button class="act" data-act="copy" title="Copy">' + ICONS.copy + '</button>' +
+            (m.workflowId ? '<button class="act" data-act="workflow" title="查看本次工作流" aria-label="查看本次任务的工作流">↗</button><button class="act" data-act="skill" title="将本次工作流沉淀为 Skill" aria-label="将本次工作流沉淀为 Skill">' + ICONS.star + '</button>' : '') +
             (isLast ? '<button class="act" data-act="regen" title="Run again">' + ICONS.refresh + '</button>' : '') +
           '</div>';
       }
@@ -1048,8 +1085,7 @@
     }
     var cbBtn = e.target.closest('.cb-copy');
     if (cbBtn) {
-      copyText(MD.getCode(+cbBtn.getAttribute('data-code')) || '');
-      flashCopied(cbBtn);
+      copyWithFeedback(MD.getCode(+cbBtn.getAttribute('data-code')) || '', cbBtn);
       return;
     }
     var btn = e.target.closest('.act');
@@ -1060,11 +1096,22 @@
     if (!wrap) return;
     var idx = +wrap.getAttribute('data-idx');
     var msg = bot.messages[idx];
+    if (!msg) return;
     var act = btn.getAttribute('data-act');
 
     if (act === 'copy' || act === 'ucopy') {
-      copyText(msg.role === 'user' ? userText(msg.content) : (msg.content || ''));
-      flashCopied(btn);
+      copyWithFeedback(msg.role === 'user' ? userText(msg.content) : (msg.content || msg.error || ''), btn);
+    } else if (act === 'workflow' || act === 'skill') {
+      var userMessage = null;
+      for (var messageIndex = idx - 1; messageIndex >= 0; messageIndex--) {
+        if (bot.messages[messageIndex].role === 'user') { userMessage = bot.messages[messageIndex]; break; }
+      }
+      fetch('/api/task-workflows/' + encodeURIComponent(msg.workflowId)).then(function (response) { return response.json().then(function (data) { if (!response.ok) throw new Error(data.error && data.error.message || '无法读取任务工作流'); return data.workflow; }); }).then(function (workflow) {
+        if (act === 'workflow') { openTaskWorkflow(workflow); return; }
+        var material = '【本次用户任务】\n' + workflow.task + '\n\n【本次实际工作流记录】\n' + workflow.steps.map(function (step, index) { return (index + 1) + '. ' + step.title + '：' + step.detail; }).join('\n') + '\n\n【本次任务结果（作为成功案例样本，需审阅泛化）】\n' + String(msg.content || '').slice(0, 24000) + '\n\n【系统标记的已匹配 Skill】\n' + (workflow.matchedSkillIds.join('、') || '无');
+        try { sessionStorage.setItem('gb:skill-source', JSON.stringify({ sourceType:'chat', sourceRef:'任务工作流 ' + workflow.id + ' · ' + workflow.botName + ' · ' + messageTimeLabel(msg.time || Date.now()), name:'', material:material })); location.href = '/skills.html?create=1'; }
+        catch (error) { toast('无法准备 Skill 草稿：' + error.message); }
+      }).catch(function (error) { toast(error.message); });
     } else if (act === 'regen') {
       if (streaming) return;
       while (bot.messages.length && bot.messages[bot.messages.length - 1].role === 'assistant') bot.messages.pop();
@@ -1371,7 +1418,11 @@
         queuedMeetingInterjection = input.value.trim();
         toast(tr('Interjection received — pausing Bot discussion'));
       }
-      if (controller) controller.abort();
+      if (controller) {
+        var cancelJobId = currentChatJobId;
+        if (cancelJobId) fetch('/api/chat/' + encodeURIComponent(cancelJobId) + '/cancel', { method: 'POST', headers: { 'Content-Type': 'application/json' }, keepalive: true }).catch(function () {});
+        controller.abort();
+      }
       else cancelWaiting();
       return;
     }
@@ -1725,12 +1776,12 @@
     var target = document.querySelector('.image-wait-text[data-image-generation-id="' + id + '"]');
     if (target) target.textContent = text;
   }
-  async function decideTaskRoute(request, attachmentInfo, signal) {
+  async function decideTaskRoute(request, attachmentInfo, signal, botId) {
     var response = await fetch('/api/task-route', {
       signal: signal,
       method: 'POST',
       headers: Object.assign({ 'Content-Type': 'application/json' }, settings.apiKey ? { 'x-api-key': settings.apiKey } : {}),
-      body: JSON.stringify({ text: String(request || '').trim(), attachments: attachmentInfo || {}, model: settings.model || undefined, base_url: settings.baseUrl || undefined })
+      body: JSON.stringify({ text: String(request || '').trim(), attachments: attachmentInfo || {}, active_bot_id: botId || undefined, model: settings.model || undefined, base_url: settings.baseUrl || undefined })
     });
     var data = await response.json().catch(function () { return {}; });
     if (!response.ok || !data.route) throw new Error(data.error?.message || '任务路由模型未返回执行计划。');
@@ -1831,7 +1882,7 @@
     var turnSignal = controller.signal;
     var route;
     try {
-      route = await decideTaskRoute(text, { images: images.length > 0, documents: textFiles.length > 0 }, turnSignal);
+      route = await decideTaskRoute(text, { images: images.length > 0, documents: textFiles.length > 0 }, turnSignal, bot.id);
       // The router model, not keyword rules, decides whether Seedream should
       // start. It runs concurrently with the ensuing primary chat response.
       generateImageFromRoute(route, text, bot);
@@ -2112,6 +2163,7 @@
       streaming = false;
       if (floorMeeting && floorMeeting.host === bot.id && (aborted || assistant.error)) floorMeeting = null;
       controller = null;
+      currentChatJobId = null;
       if (aborted) meetingInProgress = false;
       if (aborted && !assistant.content) {
         var emptyAssistantIndex = bot.messages.indexOf(assistant);
@@ -2161,6 +2213,8 @@
         body: JSON.stringify(Object.assign({ base_url: settings.baseUrl || undefined }, payload)),
         signal: controller.signal
       });
+      currentChatJobId = resp.headers.get('X-Chat-Job-Id');
+      assistant.workflowId = resp.headers.get('X-Task-Workflow-Id') || null;
       if (!resp.ok) {
         var errText = await resp.text();
         var errMsg = extractError(errText);
@@ -2172,6 +2226,8 @@
             body: JSON.stringify(Object.assign({ base_url: settings.baseUrl || undefined }, payload)),
             signal: controller.signal
           });
+          currentChatJobId = resp.headers.get('X-Chat-Job-Id');
+          assistant.workflowId = resp.headers.get('X-Task-Workflow-Id') || null;
           if (!resp.ok) { errText = await resp.text(); errMsg = extractError(errText); }
         }
         if (!resp.ok) {
@@ -2207,6 +2263,7 @@
               renderSidebar();
             }
           }
+          if (ev.taskWorkflow && ev.taskWorkflow.id) { assistant.workflowId = ev.taskWorkflow.id; saveBots(); }
           if (ev.workspaceCommand) {
             var commandEvent = ev.workspaceCommand;
             if (commandEvent.status === 'approval_required') {

@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Bot 输入输出监控 · StellaSmartBot</title><link rel="stylesheet" href="knowledge-space.css"><link rel="stylesheet" href="bot-monitor.css"></head>
+<body>
+  <nav class="mode-nav" aria-label="工作区模式"><a href="/">Home</a><a href="/pixel.html">Pixel 模式</a><a href="/knowledge-space.html">知识空间</a><a href="/skills.html">Skills</a><a href="/bot-monitor.html" aria-current="page">Bot 监控</a><a href="/product.html">产品说明</a><a href="/competitor-analysis.html">竞品分析</a><a class="annual-nav" href="/annual-report.html">年度报告</a></nav>
+  <main class="monitor-main">
+    <header class="monitor-header"><div><p class="eyebrow">BOT INPUT / OUTPUT OBSERVABILITY</p><h1>Bot 输入输出监控</h1><p>查看最近 30 天各 Bot 与全队的对话输入、输出量趋势，及时发现比例异常。</p></div><button id="refresh-monitor" type="button">刷新数据</button></header>
+    <aside class="estimate-note"><strong>统计口径</strong><span id="monitor-basis">正在读取统计说明…</span><span>告警规则：近 30 天估算总量 ≥ 300 token，且输出/输入比 &lt; 0.25 或 &gt; 4.00。告警是排查提示，不代表 Bot 一定异常。</span></aside>
+    <section class="monitor-kpis" id="monitor-kpis" aria-label="全队汇总"></section>
+    <section class="monitor-alerts"><div class="section-title"><div><p class="eyebrow">ALERTS</p><h2>需要关注</h2></div><span id="alert-count">—</span></div><div id="alert-list" class="alert-list"></div></section>
+    <section class="monitor-overview"><div class="section-title"><div><p class="eyebrow">ALL BOTS</p><h2>全队输入输出分析</h2></div><span>近 30 天 · 按日</span></div><div id="total-chart" class="monitor-chart" role="img" aria-label="全队每日输入输出柱状图和趋势线"></div></section>
+    <section class="monitor-bots"><div class="section-title"><div><p class="eyebrow">BOT DETAILS</p><h2>各 Bot 监控</h2></div><span>每张图同时显示柱状量、趋势线及异常点</span></div><div id="bot-chart-list" class="bot-chart-list"></div></section>
+    <p class="monitor-foot">比例 = 输出估算量 ÷ 输入估算量。输入或输出为零且总量达阈值时也会提示。此页读取已保存的聊天消息，不统计未保存的内部协作调用、隐藏上下文、图片 payload 或模型供应商真实 token 账单。</p>
+  </main>
+  <script src="/vendor/echarts.min.js"></script><script src="bot-monitor.js" defer></script>
+</body></html>

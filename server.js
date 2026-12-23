@@ -439,6 +439,48 @@ app.get('/api/knowledge/ingestions/:runId', async (req, res) => {
 });
 
 app.get('/api/state', (req, res) => res.json(database.readState()));
+app.get('/api/bot-io-metrics', (_req, res) => {
+  const bots = database.readState().state?.bots || [];
+  const dayMs = 86400000;
+  const shanghaiDay = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' });
+  const dateKey = value => {
+    const parts = Object.fromEntries(shanghaiDay.formatToParts(value).filter(part => part.type !== 'literal').map(part => [part.type, part.value]));
+    return `${parts.year}-${parts.month}-${parts.day}`;
+  };
+  const today = new Date(`${dateKey(new Date())}T00:00:00+08:00`);
+  const days = Array.from({ length: 30 }, (_, index) => new Date(today.getTime() - (29 - index) * dayMs).toISOString().slice(0, 10));
+  const estimateTokens = value => {
+    const text = typeof value === 'string' ? value : Array.isArray(value) ? value.map(part => part.text || (part.type === 'image_url' ? '[图片]' : '')).join(' ') : '';
+    const cjk = (text.match(/[\u3400-\u9fff\uf900-\ufaff]/g) || []).length;
+    return Math.ceil(cjk / 1.5 + (text.length - cjk) / 4);
+  };
+  const rows = bots.map(bot => {
+    const daily = new Map(days.map(day => [day, { input: 0, output: 0, inputMessages: 0, outputMessages: 0 }]));
+    for (const message of bot.messages || []) {
+      if (!['user', 'assistant'].includes(message.role) || !Number.isFinite(Number(message.time))) continue;
+      const day = dateKey(new Date(Number(message.time)));
+      const target = daily.get(day); if (!target) continue;
+      const field = message.role === 'user' ? 'input' : 'output';
+      target[field] += estimateTokens(message.content);
+      target[field + 'Messages']++;
+    }
+    const series = days.map(day => ({ day, ...daily.get(day) }));
+    const inputTokens = series.reduce((sum, item) => sum + item.input, 0);
+    const outputTokens = series.reduce((sum, item) => sum + item.output, 0);
+    const total = inputTokens + outputTokens;
+    const ratio = inputTokens ? outputTokens / inputTokens : (outputTokens ? Infinity : null);
+    const anomaly = total >= 300 && (ratio === Infinity || ratio < 0.25 || ratio > 4);
+    return { id: bot.id, name: bot.name, role: bot.role, inputTokens, outputTokens, inputMessages: series.reduce((sum, item) => sum + item.inputMessages, 0), outputMessages: series.reduce((sum, item) => sum + item.outputMessages, 0), ratio: Number.isFinite(ratio) ? Number(ratio.toFixed(2)) : null, anomaly, series };
+  });
+  const daily = days.map(day => rows.reduce((sum, bot) => {
+    const item = bot.series.find(entry => entry.day === day); sum.input += item.input; sum.output += item.output; sum.inputMessages += item.inputMessages; sum.outputMessages += item.outputMessages; return sum;
+  }, { day, input: 0, output: 0, inputMessages: 0, outputMessages: 0 }));
+  const inputTokens = rows.reduce((sum, bot) => sum + bot.inputTokens, 0);
+  const outputTokens = rows.reduce((sum, bot) => sum + bot.outputTokens, 0);
+  const combined = inputTokens + outputTokens;
+  const ratio = inputTokens ? outputTokens / inputTokens : null;
+  res.json({ periodDays: 30, basis: '文本长度估算（中文约 1.5 字符/token，其他字符约 4 字符/token）；非供应商账单 token。', thresholds: { minTotalTokens: 300, lowOutputInputRatio: 0.25, highOutputInputRatio: 4 }, summary: { inputTokens, outputTokens, ratio: Number.isFinite(ratio) ? Number(ratio.toFixed(2)) : null, anomalyBots: rows.filter(bot => bot.anomaly).length }, daily, bots: rows });
+});
 app.get('/api/annual-reports', (_req, res) => {
   const currentYear = Number(new Intl.DateTimeFormat('en', { year: 'numeric', timeZone: 'Asia/Shanghai' }).format(new Date()));
   const dueAt = Date.UTC(currentYear + 1, 0, 1, 0, 5) - 8 * 60 * 60 * 1000;

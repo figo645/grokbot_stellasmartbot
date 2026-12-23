@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="knowledge-space.css"><link rel="stylesheet" href="product.css">
 </head>
 <body>
-  <nav class="mode-nav" aria-label="工作区模式"><a href="/">Home</a><a href="/pixel.html">Pixel 模式</a><a href="/knowledge-space.html">知识空间</a><a href="/skills.html">Skills</a><a href="/product.html" aria-current="page">产品说明</a><a href="/competitor-analysis.html">竞品分析</a><a class="annual-nav" href="/annual-report.html">年度报告</a></nav>
+  <nav class="mode-nav" aria-label="工作区模式"><a href="/">Home</a><a href="/pixel.html">Pixel 模式</a><a href="/knowledge-space.html">知识空间</a><a href="/skills.html">Skills</a><a href="/bot-monitor.html">Bot 监控</a><a href="/product.html" aria-current="page">产品说明</a><a href="/competitor-analysis.html">竞品分析</a><a class="annual-nav" href="/annual-report.html">年度报告</a></nav>
   <main class="product-shell">
     <section class="product-hero" aria-labelledby="product-title">
       <div class="hero-copy"><p class="product-eyebrow">MULTI-AGENT WORKSPACE</p><h1 id="product-title">让一支 AI 团队，<br><span>成为持续工作的伙伴。</span></h1><p class="hero-lead">StellaSmartBot 是面向个人与小团队的多智能体工作台。你可以与不同职责的 Bot 并行协作，让对话、任务、记忆和知识在同一套工作空间里持续积累。</p><div class="hero-actions"><a class="product-primary" href="/">进入 Home <span aria-hidden="true">→</span></a><a class="product-secondary" href="#architecture">了解产品架构</a></div><div class="hero-proof"><span><i></i>本地优先 · 数据可控</span><span><i></i>Web 与 Mac 工作流</span><span><i></i>模型按任务组合</span></div></div>
@@ -26,6 +26,22 @@
       <article class="capability-card"><span class="cap-icon icon-blue">07</span><h3>Skills 学习与工作流复用</h3><p>从成功任务查看可核验工作流与 Mermaid 图，一键沉淀为待审候选 Skill；也可拖入多个文件学习范例。草稿经编辑、试运行和发布后进入统一 Skills 池，系统默认 Skill 可编辑但不可删除。</p><span class="cap-tag">审阅后固化 · 语义匹配调用</span></article>
     </div></section>
 
+    <section class="product-section" id="capability-position" aria-labelledby="position-title">
+      <div class="section-heading"><p class="product-eyebrow">CAPABILITY POSITION</p><h2 id="position-title">我们的能力，走到了哪里？</h2><p>用四象限看方向，用排序看强弱。以下是基于当前功能范围的内部初评，不是第三方测评、行业名次或实时运行检测。评估基准：2026-12-22。</p></div>
+      <div class="position-summary"><strong>当前阶段：早期可用，持续补强</strong><p>差异化方向是持续型多 Bot 团队、独立记忆和 Skills 沉淀；下一步重点不是继续堆功能，而是验证稳定性、交付质量与知识证据闭环。</p></div>
+      <div class="position-layout">
+        <figure class="position-chart"><svg id="capability-matrix" viewBox="0 0 620 500" role="img" aria-labelledby="matrix-title matrix-desc"><title id="matrix-title">产品能力四象限</title><desc id="matrix-desc">横轴为差异化定位，纵轴为实现成熟度，均为五分制；具体能力分数与短板见旁边的排序列表。同分能力聚合显示编号。</desc>
+          <path d="M60 35H377.5V210H60Z" fill="#f7f9fc"/><path d="M377.5 35H580V210H377.5Z" fill="#eff6ff"/><path d="M60 210H377.5V435H60Z" fill="#fafafa"/><path d="M377.5 210H580V435H377.5Z" fill="#fff8ed"/>
+          <path d="M60 35V435H580M377.5 35V435M60 210H580" fill="none" stroke="#b9c4d3" stroke-width="1.5"/>
+          <g class="matrix-label"><text x="80" y="65">成熟基础</text><text x="390" y="65">成熟优势（待验证）</text><text x="80" y="415">基础待补齐</text><text x="390" y="415">差异化建设中</text></g>
+          <g class="matrix-axis"><text x="90" y="458" text-anchor="middle">1 · 低</text><text x="320" y="458" text-anchor="middle">3</text><text x="550" y="458" text-anchor="middle">5 · 高</text><text x="320" y="488" text-anchor="middle">差异化定位 →</text><text x="45" y="440" text-anchor="end">1</text><text x="45" y="260" text-anchor="end">3</text><text x="45" y="80" text-anchor="end">5</text><text transform="translate(18 245) rotate(-90)" text-anchor="middle">实现成熟度 →</text></g>
+          <g id="capability-points"></g>
+        </svg><figcaption>编号对应右侧能力列表；同分项聚合在同一坐标。成熟度 4 分起进入上半区，差异化 4 分起进入右半区。</figcaption></figure>
+        <div class="position-ranking"><div class="ranking-head"><h3>能力排序</h3><label for="capability-sort">排序依据<select id="capability-sort"><option value="maturity">成熟度优先</option><option value="difference">差异化优先</option><option value="gap">优先补强（成熟度低优先）</option></select></label></div><p class="ranking-hint">分数格式：成熟度 / 差异化，满分均为 5。相同分数并列，同分按能力编号展示。</p><ol id="capability-ranking"></ol><noscript>请启用 JavaScript 查看能力坐标和排序。当前成熟度初评为 2–3 分，详见上方能力说明。</noscript></div>
+      </div>
+      <details class="position-method"><summary>评分口径与下一阶段验收标准</summary><p><strong>成熟度：</strong>1 概念；2 局部功能；3 核心路径可用；4 有自动化回归和持续稳定运行证据；5 有规模化验证。当前评分是功能范围初评，不能替代端到端验收。</p><p><strong>差异化定位：</strong>1 通用基础能力 → 5 产品重点特色方向；这是内部战略判断，不代表比竞品更强。排序不计算虚假的综合分。</p><p><strong>优先补强：</strong>知识实体—原文证据检索闭环；多模态模型健康检查；协作任务恢复与稳定性回归；Skills 复用前后交付质量对比。达到验收标准后再调高评分。</p></details>
+    </section>
+
     <section class="product-section purpose-band"><div><p class="product-eyebrow">WHY STELLA</p><h2>把零散的 AI 对话，<br>变成可持续的工作关系。</h2></div><div class="purpose-copy"><p>传统聊天往往是一次性问答：上下文分散、角色不稳定，团队协作难以复用。StellaSmartBot 的设计目标，是将多个专业 Bot、持久记忆、任务调度和本地执行能力放进一个可管理的工作空间。</p><p>它不是要让 Bot 假装成人，而是让 AI 协作者拥有清楚的职责、持续的工作上下文、明确的权限边界，以及可以检查和修订的记忆。</p></div></section>
 
     <section class="product-section" id="architecture"><div class="section-heading"><p class="product-eyebrow">ARCHITECTURE</p><h2>分层协作，数据有边界</h2><p>当前采用本地服务与 SQLite 持久化；连接共享服务后，Web 与 Mac 可读写同一后端数据。</p></div><div class="architecture"><div class="arch-user"><span class="arch-symbol">你</span><strong>用户入口</strong><small>Home · Pixel · Web · Mac</small></div><div class="arch-arrow">↕</div><div class="arch-layer layer-app"><div class="layer-label">交互与编排层</div><div class="layer-items"><span>聊天与流式反馈</span><span>模型语义任务路由</span><span>多 Bot 协作 / 定时任务</span><span>工作流记录与 Mermaid 查看</span><span>Skills 审阅、发布与调用</span><span>文件与多模态处理</span></div></div><div class="arch-arrow">↕</div><div class="arch-two"><div class="arch-layer layer-memory"><div class="layer-label">持久记忆层</div><div class="layer-items"><span>Bot 私有记忆</span><span>长期对话摘要</span><span>集体智慧</span></div></div><div class="arch-layer layer-data"><div class="layer-label">数据与知识层</div><div class="layer-items"><span>SQLite 主数据</span><span>SQLite 运行数据</span><span>Skills / 版本 / 调用统计</span><span>任务工作流记录</span><span>知识库 API（可选）</span></div></div></div><div class="arch-arrow">↕</div><div class="arch-layer layer-model"><div class="layer-label">模型与工具层</div><div class="layer-items"><span>聊天 / 推理模型</span><span>Coding / 文件模型</span><span>视觉 / 图像 / 语音模型</span><span>Skill 语义选择与网页服务</span></div></div></div><p class="architecture-note"><strong>重要边界：</strong>工作流当前记录可核验的任务路由、已匹配 Skill、模型与部分可观察的工具环节，不包含隐藏思维链，也不是完整的底层工具遥测。多端互通需要 Web 与 Mac 指向同一个持续运行的后端和数据服务。</p></section>
@@ -38,5 +54,6 @@
 
     <footer class="product-footer"><a class="footer-brand" href="/">StellaSmartBot</a><span>多智能体工作台 · 本地优先 · 用户可控</span><a href="#product-title">回到顶部 ↑</a></footer>
   </main>
+  <script src="product-position.js" defer></script>
 </body>
 </html>
